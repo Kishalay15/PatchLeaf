@@ -450,7 +450,7 @@
       transition: background 100ms ease-out, outline-color 100ms ease-out;
     }
     .hit.locked { cursor: not-allowed; }
-    .hit.image { cursor: pointer; }
+    .hit.image, .hit.rule { cursor: pointer; }
     .hit.hover {
       background: var(--hit-bg);
       outline: 1.5px solid var(--hit-ring);
@@ -511,7 +511,7 @@
       color: var(--ink-muted);
       margin-bottom: 5px;
     }
-    #pop-input, #pop-url, #pop-img-path {
+    #pop-input, #pop-url, #pop-img-path, #pop-rule-w, #pop-rule-t {
       width: 100%;
       padding: 8px 10px;
       font: inherit;
@@ -548,6 +548,33 @@
       font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 12.5px;
     }
+    .rule-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 8px;
+      align-items: end;
+    }
+    #pop-rule-c {
+      width: 42px;
+      height: 36px;
+      padding: 2px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      cursor: pointer;
+    }
+    .rule-note {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--ink-faint);
+    }
+    .btn-danger {
+      margin-top: 10px;
+      color: var(--err-fg);
+      border-color: var(--err-border);
+      background: var(--err-bg);
+    }
+    .btn-danger:hover:not(:disabled) { filter: brightness(0.96); }
     #pop-url-wrap, #pop-img-wrap { display: none; margin-top: 10px; }
     #pop-pick-img { width: 100%; margin-top: 8px; background: var(--surface-subtle); }
     .pop-footer {
@@ -637,6 +664,25 @@
         <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
         <span>Choose Image…</span>
       </button>
+    </div>
+
+    <div id="pop-rule-wrap" style="display:none;">
+      <div class="rule-grid">
+        <div>
+          <label class="field-label" for="pop-rule-w">Width</label>
+          <input id="pop-rule-w" type="text" placeholder="100% or 120pt" />
+        </div>
+        <div>
+          <label class="field-label" for="pop-rule-t">Thickness</label>
+          <input id="pop-rule-t" type="text" placeholder="0.4pt" />
+        </div>
+        <div id="pop-rule-color-wrap">
+          <label class="field-label" for="pop-rule-c">Color</label>
+          <input id="pop-rule-c" type="color" value="#000000" />
+        </div>
+      </div>
+      <div class="rule-note" id="pop-rule-note"></div>
+      <button id="pop-rule-remove" type="button" class="btn-danger">Remove line</button>
     </div>
 
     <div class="pop-footer">
@@ -869,7 +915,7 @@
           const locked = r.kind === 'Locked';
           for (const rect of r.rects) {
             const hit = document.createElement('div');
-            hit.className = locked ? 'hit locked' : (r.is_image ? 'hit image' : 'hit');
+            hit.className = locked ? 'hit locked' : (r.is_image ? 'hit image' : (r.kind === 'Rule' ? 'hit rule' : 'hit'));
             hit.dataset.rid = r.id;
             hit.style.left = `${rect.x * zoom}px`;
             hit.style.top = `${rect.y * zoom}px`;
@@ -877,7 +923,7 @@
             hit.style.height = `${Math.max(rect.h * zoom, 6)}px`;
             hit.title = locked
               ? `Computed/locked (${r.file}:${r.start}..${r.end})`
-              : (r.is_image ? `Click to replace image (${r.text})` : `Click to edit`);
+              : (r.is_image ? `Click to replace image (${r.text})` : (r.kind === 'Rule' ? `Click to resize, reshape, or remove line (${r.text})` : `Click to edit`));
             hit.addEventListener('mouseenter', () => setActiveHover(r.id, true));
             hit.addEventListener('mouseleave', () => setActiveHover(r.id, false));
             hit.addEventListener('click', (e) => {
@@ -909,14 +955,35 @@
       const urlInput = $('pop-url');
       const imgWrap = $('pop-img-wrap');
       const imgInput = $('pop-img-path');
+      const ruleWrap = $('pop-rule-wrap');
+      const ruleW = $('pop-rule-w');
+      const ruleT = $('pop-rule-t');
+      const ruleC = $('pop-rule-c');
+      const ruleColorWrap = $('pop-rule-color-wrap');
+      const ruleNote = $('pop-rule-note');
       const hint = $('pop-hint');
 
       $('pop-loc').textContent = `${region.file} [${region.start}..${region.end}]`;
 
-      if (region.is_image) {
+      if (region.kind === 'Rule' && region.rule) {
+        $('pop-kind').textContent = 'Line / Rule';
+        textWrap.style.display = 'none';
+        urlWrap.style.display = 'none';
+        imgWrap.style.display = 'none';
+        ruleWrap.style.display = 'block';
+        ruleW.value = region.rule.width;
+        ruleT.value = region.rule.thickness;
+        ruleColorWrap.style.display = region.rule.supports_color ? 'block' : 'none';
+        if (region.rule.color) ruleC.value = region.rule.color;
+        ruleNote.textContent = region.rects.length > 1
+          ? `Shared rule in ${region.file} — updates all ${region.rects.length} lines using it.`
+          : '';
+        hint.textContent = 'Enter to save · Esc to cancel';
+      } else if (region.is_image) {
         $('pop-kind').textContent = 'Image';
         textWrap.style.display = 'none';
         urlWrap.style.display = 'none';
+        ruleWrap.style.display = 'none';
         imgWrap.style.display = 'block';
         imgInput.value = region.text;
         hint.textContent = 'Enter to save · Esc to cancel';
@@ -928,6 +995,7 @@
         urlWrap.style.display = 'block';
         urlInput.value = region.link.url;
         imgWrap.style.display = 'none';
+        ruleWrap.style.display = 'none';
         hint.textContent = 'Saves text & URL together';
       } else {
         $('pop-kind').textContent = region.kind === 'StringLiteral' ? 'Macro String' : 'Text';
@@ -936,6 +1004,7 @@
         input.value = region.text;
         urlWrap.style.display = 'none';
         imgWrap.style.display = 'none';
+        ruleWrap.style.display = 'none';
         hint.textContent = 'Ctrl+Enter to save · Esc to cancel';
       }
 
@@ -950,7 +1019,7 @@
       pop.style.left = `${left}px`;
       pop.style.top = `${top}px`;
 
-      const focusTarget = region.is_image ? imgInput : input;
+      const focusTarget = region.kind === 'Rule' ? ruleW : (region.is_image ? imgInput : input);
       focusTarget.focus();
       focusTarget.select();
     }
@@ -962,13 +1031,26 @@
       updateStatus(false);
     }
 
-    async function saveEdit() {
+    async function saveEdit(overrideText = null) {
       if (!activeRegion) return;
       const btn = $('pop-save');
       btn.disabled = true;
       btn.textContent = 'Saving…';
       try {
-        const newText = activeRegion.is_image ? $('pop-img-path').value : $('pop-input').value;
+        let newText;
+        if (overrideText !== null) {
+          newText = overrideText;
+        } else if (activeRegion.kind === 'Rule') {
+          const w = $('pop-rule-w').value.trim();
+          const t = $('pop-rule-t').value.trim();
+          newText = activeRegion.rule && activeRegion.rule.supports_color
+            ? `${w}|${t}|${$('pop-rule-c').value}`
+            : `${w}|${t}`;
+        } else if (activeRegion.is_image) {
+          newText = $('pop-img-path').value;
+        } else {
+          newText = $('pop-input').value;
+        }
         const link = activeRegion.link;
         const body = {
           file: activeRegion.file,
@@ -1078,7 +1160,16 @@
     $('zoom-in').addEventListener('click', () => { zoom = Math.min(2.5, +(zoom + 0.15).toFixed(2)); render(); });
     $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); render(); });
     $('pop-cancel').addEventListener('click', closeEditor);
-    $('pop-save').addEventListener('click', saveEdit);
+    $('pop-save').addEventListener('click', () => saveEdit());
+    $('pop-rule-remove').addEventListener('click', () => saveEdit('remove'));
+    $('pop-rule-w').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeEditor();
+      if (e.key === 'Enter') saveEdit();
+    });
+    $('pop-rule-t').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeEditor();
+      if (e.key === 'Enter') saveEdit();
+    });
     $('pop-input').addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeEditor();
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveEdit();

@@ -1,5 +1,7 @@
 use crate::PagePayload;
-use crate::spans::{EditRegion, EditRequest, LinkTarget, Rect, SpanKind};
+use crate::spans::{
+    EditRegion, EditRequest, LinkTarget, Rect, RuleEdit, RuleMeta, SpanKind, parse_rule_spec,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -74,7 +76,11 @@ impl LatexWorld {
         Ok(target)
     }
 
-    fn build_in_temp(&self, override_text: Option<&str>) -> Result<(PathBuf, PathBuf, String), String> {
+    fn build_in_temp(
+        &self,
+        override_text: Option<&str>,
+        extra_override: Option<(&str, &str)>,
+    ) -> Result<(PathBuf, PathBuf, String), String> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -90,8 +96,18 @@ impl LatexWorld {
         let tex_in_tmp = tmp.join(&self.main_rel);
         fs::write(&tex_in_tmp, &src_text).map_err(|e| format!("cannot write temp tex: {e}"))?;
 
+        if let Some((rel, content)) = extra_override {
+            let dest = tmp.join(rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("cannot create temp subdir: {e}"))?;
+            }
+            fs::write(&dest, content).map_err(|e| format!("cannot write temp {rel}: {e}"))?;
+        }
+
         let engine = detect_engine(&src_text);
-        let mut texinputs = self.root.to_string_lossy().into_owned();
+        let mut texinputs = tmp.to_string_lossy().into_owned();
+        texinputs.push_str("//:");
+        texinputs.push_str(&self.root.to_string_lossy());
         texinputs.push_str("//:");
         if let Ok(existing) = std::env::var("TEXINPUTS") {
             texinputs.push_str(&existing);
@@ -137,7 +153,15 @@ impl LatexWorld {
     }
 
     pub fn compile_pages(&self, override_text: Option<&str>) -> Result<Vec<PagePayload>, String> {
-        let (tmp, pdf_path, src_text) = self.build_in_temp(override_text)?;
+        self.compile_pages_with_override(override_text, None)
+    }
+
+    pub fn compile_pages_with_override(
+        &self,
+        override_text: Option<&str>,
+        extra_override: Option<(&str, &str)>,
+    ) -> Result<Vec<PagePayload>, String> {
+        let (tmp, pdf_path, src_text) = self.build_in_temp(override_text, extra_override)?;
         let res = (|| -> Result<Vec<PagePayload>, String> {
             let bbox_out = Command::new("pdftotext")
                 .args(["-bbox-layout", pdf_path.to_str().unwrap_or(""), "-"])
@@ -146,9 +170,23 @@ impl LatexWorld {
             let bbox_xml = String::from_utf8_lossy(&bbox_out.stdout);
             let parsed_pages = parse_bbox_pages(&bbox_xml);
             let (tex_entries, tex_images) = extract_latex_entries(&src_text, &self.main_rel);
+            let mut tex_rules = find_hrule_entries(&src_text, &self.main_rel);
+            if tex_rules.is_empty()
+                && let Some(cls_rel) = find_local_cls(&src_text)
+                && let Ok(cls_path) = self.resolve_path(&cls_rel)
+            {
+                let cls_text = match extra_override {
+                    Some((r, c)) if r == cls_rel => Some(c.to_string()),
+                    _ => fs::read_to_string(&cls_path).ok(),
+                };
+                if let Some(ct) = cls_text {
+                    tex_rules = find_hrule_entries(&ct, &cls_rel);
+                }
+            }
 
             let mut pages = Vec::with_capacity(parsed_pages.len());
             let mut svg_images: Vec<(usize, Rect)> = Vec::new();
+            let mut svg_rules: Vec<(usize, Rect, f64)> = Vec::new();
             for (idx, pg) in parsed_pages.iter().enumerate() {
                 let pnum = (idx + 1).to_string();
                 let svg_path = tmp.join(format!("page_{pnum}.svg"));
@@ -171,6 +209,9 @@ impl LatexWorld {
                     .map_err(|e| format!("cannot read SVG: {e}"))?;
                 for r in parse_svg_images(&svg) {
                     svg_images.push((idx, r));
+                }
+                for (r, sw) in parse_svg_rules(&svg) {
+                    svg_rules.push((idx, r, sw));
                 }
                 pages.push(PagePayload {
                     width: pg.width,
@@ -196,7 +237,67 @@ impl LatexWorld {
                     rects: vec![rect],
                     link: None,
                     is_image: true,
+                    rule: None,
                 });
+            }
+            if !svg_rules.is_empty() && !tex_rules.is_empty() {
+                if tex_rules.len() == 1 {
+                    let (rfile, rs, re, rraw) = &tex_rules[0];
+                    let (w_meta, t_meta) = parse_hrule_meta(rraw, svg_rules[0].2);
+                    for pidx in 0..pages.len() {
+                        let rects: Vec<Rect> = svg_rules
+                            .iter()
+                            .filter(|(p, _, _)| *p == pidx)
+                            .map(|(_, r, _)| r.clone())
+                            .collect();
+                        if !rects.is_empty() {
+                            pages[pidx].regions.push(EditRegion {
+                                id: format!("lr{pidx}_{rs}_{re}"),
+                                page: pidx,
+                                file: rfile.clone(),
+                                start: *rs,
+                                end: *re,
+                                kind: SpanKind::Rule,
+                                raw: rraw.clone(),
+                                text: format!("{w_meta} · {t_meta}"),
+                                rects,
+                                link: None,
+                                is_image: false,
+                                rule: Some(RuleMeta {
+                                    width: w_meta.clone(),
+                                    thickness: t_meta.clone(),
+                                    color: None,
+                                    supports_color: false,
+                                }),
+                            });
+                        }
+                    }
+                } else {
+                    for ((rfile, rs, re, rraw), (pidx, rect, sw)) in
+                        tex_rules.into_iter().zip(svg_rules)
+                    {
+                        let (w_meta, t_meta) = parse_hrule_meta(&rraw, sw);
+                        pages[pidx].regions.push(EditRegion {
+                            id: format!("lr{pidx}_{rs}_{re}"),
+                            page: pidx,
+                            file: rfile,
+                            start: rs,
+                            end: re,
+                            kind: SpanKind::Rule,
+                            raw: rraw,
+                            text: format!("{w_meta} · {t_meta}"),
+                            rects: vec![rect],
+                            link: None,
+                            is_image: false,
+                            rule: Some(RuleMeta {
+                                width: w_meta,
+                                thickness: t_meta,
+                                color: None,
+                                supports_color: false,
+                            }),
+                        });
+                    }
+                }
             }
             Ok(pages)
         })();
@@ -205,7 +306,7 @@ impl LatexWorld {
     }
 
     pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
-        let (tmp, pdf_path, _) = self.build_in_temp(None)?;
+        let (tmp, pdf_path, _) = self.build_in_temp(None, None)?;
         let bytes = fs::read(&pdf_path).map_err(|e| format!("cannot read PDF: {e}"));
         let _ = fs::remove_dir_all(&tmp);
         bytes
@@ -614,6 +715,205 @@ fn parse_svg_images(svg: &str) -> Vec<Rect> {
         }
     }
     rects
+}
+
+fn parse_svg_rules(svg: &str) -> Vec<(Rect, f64)> {
+    let mut out = Vec::new();
+    for raw in svg.split('<') {
+        let Some(gt) = raw.find('>') else { continue };
+        let tag = &raw[..gt];
+        if !tag.starts_with("path ") {
+            continue;
+        }
+        let Some(d) = attr_str(tag, "d") else {
+            continue;
+        };
+        let toks: Vec<&str> = d.split_whitespace().collect();
+        let m = attr_str(tag, "transform")
+            .and_then(parse_matrix)
+            .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let [a, b, c, dd, e, f] = m;
+        let xform = |x: f64, y: f64| (a * x + c * y + e, b * x + dd * y + f);
+
+        if attr_str(tag, "fill") == Some("none")
+            && let Some(sw) = attr_f64(tag, "stroke-width")
+            && toks.len() == 6
+            && toks[0] == "M"
+            && toks[3] == "L"
+            && let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (
+                toks[1].parse::<f64>(),
+                toks[2].parse::<f64>(),
+                toks[4].parse::<f64>(),
+                toks[5].parse::<f64>(),
+            )
+        {
+            let (tx1, ty1) = xform(x1, y1);
+            let (tx2, ty2) = xform(x2, y2);
+            let dx = (tx2 - tx1).abs();
+            let dy = (ty2 - ty1).abs();
+            if dx >= 10.0 && dy <= 1.5 {
+                out.push((
+                    Rect {
+                        x: tx1.min(tx2),
+                        y: ty1.min(ty2) - 4.0,
+                        w: dx,
+                        h: dy.max(sw) + 8.0,
+                    },
+                    sw,
+                ));
+            }
+        } else if toks.len() >= 13
+            && toks[0] == "M"
+            && toks[3] == "L"
+            && toks[6] == "L"
+            && toks[9] == "L"
+            && toks[12] == "Z"
+            && let (Ok(x1), Ok(y1), Ok(x2), Ok(y2), Ok(x3), Ok(y3), Ok(x4), Ok(y4)) = (
+                toks[1].parse::<f64>(),
+                toks[2].parse::<f64>(),
+                toks[4].parse::<f64>(),
+                toks[5].parse::<f64>(),
+                toks[7].parse::<f64>(),
+                toks[8].parse::<f64>(),
+                toks[10].parse::<f64>(),
+                toks[11].parse::<f64>(),
+            )
+        {
+            // Thick `\hrule` bars render as filled rectangles in pdftocairo SVG.
+            let pts = [xform(x1, y1), xform(x2, y2), xform(x3, y3), xform(x4, y4)];
+            let x0 = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+            let y0 = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+            let x1 = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+            let y1 = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            if dx >= 10.0 && dy > 0.0 && dy <= 12.0 && dx > dy * 5.0 {
+                out.push((
+                    Rect {
+                        x: x0,
+                        y: y0 - 4.0,
+                        w: dx,
+                        h: dy + 8.0,
+                    },
+                    dy,
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn find_local_cls(src: &str) -> Option<String> {
+    let idx = src.find("\\documentclass")?;
+    let mut i = idx + "\\documentclass".len();
+    i = skip_opt_bracket(src, i);
+    i = skip_ws(src, i);
+    let (s, e) = find_brace_group(src, i)?;
+    let name = src[s..e].trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return None;
+    }
+    Some(format!("{name}.cls"))
+}
+
+fn find_hrule_entries(src: &str, file: &str) -> Vec<(String, usize, usize, String)> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            i = skip_comment_to_eol(src, i);
+            continue;
+        }
+        if bytes[i] == b'\\' && src[i..].starts_with("\\hrule") {
+            let after_cmd = i + "\\hrule".len();
+            let next_is_alpha = bytes.get(after_cmd).is_some_and(|b| b.is_ascii_alphabetic());
+            if !next_is_alpha {
+                let mut end = after_cmd;
+                loop {
+                    let j = skip_ws(src, end);
+                    let rest = &src[j..];
+                    let kw = ["width", "height", "depth"]
+                        .iter()
+                        .find(|k| rest.starts_with(**k) && rest[k.len()..].starts_with(|c: char| c.is_ascii_whitespace()));
+                    let Some(k) = kw else { break };
+                    let mut p = skip_ws(src, j + k.len());
+                    while p < bytes.len()
+                        && !bytes[p].is_ascii_whitespace()
+                        && bytes[p] != b'%'
+                        && bytes[p] != b'}'
+                        && bytes[p] != b'{'
+                    {
+                        p += 1;
+                    }
+                    end = p;
+                }
+                out.push((file.to_string(), i, end, src[i..end].to_string()));
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn parse_hrule_meta(raw: &str, fallback_thick_pt: f64) -> (String, String) {
+    let mut width = "100%".to_string();
+    let mut thick = format!("{fallback_thick_pt:.2}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
+        + "pt";
+    let toks: Vec<&str> = raw.split_whitespace().collect();
+    let mut k = 1;
+    while k + 1 < toks.len() {
+        match toks[k] {
+            "width" => {
+                let v = toks[k + 1];
+                if v == "\\linewidth" || v == "\\textwidth" {
+                    width = "100%".into();
+                } else if let Some(num) = v.strip_suffix("\\linewidth").or_else(|| v.strip_suffix("\\textwidth"))
+                    && let Ok(f) = num.parse::<f64>()
+                {
+                    width = format!("{}%", (f * 100.0).round() as i64);
+                } else {
+                    width = v.to_string();
+                }
+                k += 2;
+            }
+            "height" => {
+                thick = toks[k + 1].to_string();
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    (width, thick)
+}
+
+fn format_latex_rule(spec: &str) -> Result<String, String> {
+    match parse_rule_spec(spec)? {
+        RuleEdit::Remove => Ok("\\relax".into()),
+        RuleEdit::Update {
+            width, thickness, ..
+        } => {
+            let tex_w = if let Some(pct) = width.strip_suffix('%') {
+                let v: f64 = pct.parse().map_err(|_| "invalid rule percentage")?;
+                let frac = v / 100.0;
+                if (frac - 1.0).abs() < 1e-6 {
+                    "\\linewidth".to_string()
+                } else {
+                    let s = format!("{frac:.3}");
+                    let s = s.trim_end_matches('0').trim_end_matches('.');
+                    format!("{s}\\linewidth")
+                }
+            } else {
+                width
+            };
+            Ok(format!("\\hrule width {tex_w} height {thickness}"))
+        }
+    }
 }
 
 /// Extract editable leaf entries from preamble (`\name`/`\address`) and body, plus `\includegraphics` images.
@@ -1168,6 +1468,7 @@ fn match_entries_to_regions(pages: &[BboxPage], entries: &[TexEntry]) -> Vec<Vec
                     rects,
                     link: e.link.clone(),
                     is_image: false,
+                    rule: None,
                 });
         }
     }
@@ -1234,6 +1535,15 @@ pub fn apply_latex_edits(src: &str, reqs: &[EditRequest]) -> Result<String, Stri
         let repl = match req.kind {
             SpanKind::StringLiteral => escape_latex_url(&req.new_text),
             SpanKind::MarkupText => escape_latex_text(&req.new_text),
+            SpanKind::Rule => {
+                let is_hrule = req.expected_old.starts_with("\\hrule")
+                    && !req.expected_old["\\hrule".len()..]
+                        .starts_with(|c: char| c.is_ascii_alphabetic());
+                if !is_hrule {
+                    return Err("rule edit target is not an \\hrule".into());
+                }
+                format_latex_rule(&req.new_text)?
+            }
             SpanKind::Locked => unreachable!(),
         };
         out.replace_range(req.start..req.end, &repl);
@@ -1581,5 +1891,74 @@ This is one single long sentence that definitely wraps across multiple lines ins
     #[test]
     fn fold_match_normalizes_unicode_hyphens_and_ligatures() {
         assert_eq!(fold_match("front\u{2010}end \u{FB01}le\u{2011}name"), "front-endfile-name");
+    }
+
+    #[test]
+    fn latex_extracts_cls_hrule_and_edits_or_removes() {
+        let cls = r#"\NeedsTeXFormat{LaTeX2e}
+\ProvidesClass{mycv}
+\LoadClass{article}
+\newenvironment{rSection}[1]{\textbf{#1}\par\hrule\par}{}
+"#;
+        let tex = r#"\documentclass{mycv}
+\begin{document}
+\begin{rSection}{EDU}
+School
+\end{rSection}
+\begin{rSection}{EXP}
+Work
+\end{rSection}
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("clsrule", tex);
+        fs::write(dir.join("mycv.cls"), cls).unwrap();
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let hit = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.kind == SpanKind::Rule)
+            .expect("expected cls hrule region");
+        assert_eq!(hit.file, "mycv.cls");
+        assert_eq!(hit.rects.len(), 2, "both section rules share one \\hrule");
+
+        let resized = apply_latex_edits(
+            cls,
+            &[EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: SpanKind::Rule,
+                expected_old: hit.raw.clone(),
+                new_text: "50%|1.5pt".into(),
+            }],
+        )
+        .unwrap();
+        assert!(resized.contains(r"\hrule width 0.5\linewidth height 1.5pt"));
+        // Verify dry-run with overridden .cls compiles cleanly
+        let after = world
+            .compile_pages_with_override(None, Some(("mycv.cls", &resized)))
+            .unwrap();
+        let hit2 = after[0]
+            .regions
+            .iter()
+            .find(|r| r.kind == SpanKind::Rule)
+            .expect("re-edited rule should still be detected");
+        assert_eq!(hit2.rule.as_ref().unwrap().width, "50%");
+
+        let removed = apply_latex_edits(
+            cls,
+            &[EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: SpanKind::Rule,
+                expected_old: hit.raw.clone(),
+                new_text: "remove".into(),
+            }],
+        )
+        .unwrap();
+        assert!(removed.contains(r"\relax"));
+        let _ = fs::remove_dir_all(dir);
     }
 }

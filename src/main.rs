@@ -173,19 +173,27 @@ impl AppState {
             }
             DocBackend::Latex(world) => {
                 let path = world.resolve_path(&req.file)?;
-                if path.extension().and_then(|e| e.to_str()) != Some("tex") {
-                    return Err("only .tex files can be edited".into());
+                let ext = path.extension().and_then(|e| e.to_str());
+                let is_cls_rule = ext == Some("cls")
+                    && req.kind == spans::SpanKind::Rule
+                    && link_edit.is_none();
+                if ext != Some("tex") && !is_cls_rule {
+                    return Err("only .tex files (or .cls rules) can be edited".into());
                 }
+                let req_file = req.file.clone();
                 let old = fs::read_to_string(&path)
-                    .map_err(|e| format!("cannot read {}: {e}", req.file))?;
+                    .map_err(|e| format!("cannot read {}: {e}", req_file))?;
                 let patched = if let Some(extra) = link_edit {
                     apply_latex_edits(&old, &[req, extra])?
                 } else {
                     apply_latex_edits(&old, &[req])?
                 };
-                let pages = world
-                    .compile_pages(Some(&patched))
-                    .map_err(|e| format!("edit broke compilation:\n{e}"))?;
+                let pages = (if is_cls_rule {
+                    world.compile_pages_with_override(None, Some((&req_file, &patched)))
+                } else {
+                    world.compile_pages(Some(&patched))
+                })
+                .map_err(|e| format!("edit broke compilation:\n{e}"))?;
                 (path, old, patched, Some((world.main_rel().to_string(), pages)))
             }
         };

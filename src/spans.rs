@@ -4,6 +4,7 @@ use typst::World;
 use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst::syntax::{FileId, LinkedNode, Source, Span, SyntaxKind};
 use typst::text::TextItem;
+use typst::visualize::{Geometry, Paint, Shape};
 use typst_layout::PagedDocument;
 use crate::world::LocalWorld;
 
@@ -11,7 +12,17 @@ use crate::world::LocalWorld;
 pub enum SpanKind {
     MarkupText,
     StringLiteral,
+    Rule,
     Locked,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleMeta {
+    pub width: String,
+    pub thickness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub supports_color: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -45,6 +56,8 @@ pub struct EditRegion {
     pub link: Option<LinkTarget>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleMeta>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +85,7 @@ struct RegionAccum {
     rects: Vec<Rect>,
     link: Option<LinkTarget>,
     is_image: bool,
+    rule: Option<RuleMeta>,
 }
 
 struct DetachedRun {
@@ -108,6 +122,7 @@ pub fn extract_edit_regions(doc: &PagedDocument, world: &LocalWorld) -> Vec<Edit
             rects: v.rects,
             link: v.link,
             is_image: v.is_image,
+            rule: v.rule,
         })
         .collect()
 }
@@ -198,6 +213,7 @@ fn resolve_detached_runs(
                 rects: vec![run.rect],
                 link: None,
                 is_image: false,
+                rule: None,
             });
         }
     }
@@ -223,6 +239,9 @@ fn walk_frame(
             }
             FrameItem::Image(_, size, span) => {
                 collect_image_region(page, *size, *span, local_ts, world, map);
+            }
+            FrameItem::Shape(shape, span) => {
+                collect_rule_region(page, shape, *span, local_ts, world, map);
             }
             _ => {}
         }
@@ -290,7 +309,191 @@ fn collect_image_region(
         }],
         link: None,
         is_image: true,
+        rule: None,
     });
+}
+
+pub enum RuleEdit {
+    Remove,
+    Update {
+        width: String,
+        thickness: String,
+        color: Option<String>,
+    },
+}
+
+fn is_valid_dim(s: &str, allow_percent: bool) -> bool {
+    let units: &[&str] = if allow_percent {
+        &["%", "pt", "cm", "mm", "in", "em"]
+    } else {
+        &["pt", "cm", "mm", "in", "em"]
+    };
+    let Some(unit) = units.iter().find(|u| s.ends_with(**u)) else {
+        return false;
+    };
+    let num = &s[..s.len() - unit.len()];
+    if num.is_empty() {
+        return false;
+    }
+    let Ok(v) = num.parse::<f64>() else {
+        return false;
+    };
+    v.is_finite() && v > 0.0 && v <= 2000.0
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn parse_rule_spec(spec: &str) -> Result<RuleEdit, String> {
+    let trimmed = spec.trim();
+    if trimmed == "remove" {
+        return Ok(RuleEdit::Remove);
+    }
+    let parts: Vec<&str> = trimmed.split('|').collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return Err("invalid rule edit payload".into());
+    }
+    let width = parts[0].trim();
+    let thickness = parts[1].trim();
+    if !is_valid_dim(width, true) {
+        return Err("invalid rule width (use e.g. 100%, 50%, 3cm, 120pt)".into());
+    }
+    if !is_valid_dim(thickness, false) {
+        return Err("invalid rule thickness (use e.g. 0.4pt, 1pt, 2pt)".into());
+    }
+    let color = if parts.len() == 3 && !parts[2].trim().is_empty() {
+        let c = parts[2].trim();
+        if !is_valid_hex_color(c) {
+            return Err("invalid rule color (use #RRGGBB)".into());
+        }
+        Some(c.to_ascii_lowercase())
+    } else {
+        None
+    };
+    Ok(RuleEdit::Update {
+        width: width.to_string(),
+        thickness: thickness.to_string(),
+        color,
+    })
+}
+
+fn format_typst_rule(spec: &str) -> Result<String, String> {
+    match parse_rule_spec(spec)? {
+        RuleEdit::Remove => Ok("none".into()),
+        RuleEdit::Update {
+            width,
+            thickness,
+            color,
+        } => {
+            let paint = color
+                .map(|c| format!("rgb(\"{c}\")"))
+                .unwrap_or_else(|| "black".into());
+            Ok(format!("line(length: {width}, stroke: {thickness} + {paint})"))
+        }
+    }
+}
+
+fn extract_typst_length_arg(raw: &str) -> Option<String> {
+    let idx = raw.find("length:")?;
+    let rest = raw[idx + "length:".len()..].trim_start();
+    let end = rest
+        .find([',', ')'])
+        .unwrap_or(rest.len());
+    let cand = rest[..end].trim();
+    is_valid_dim(cand, true).then(|| cand.to_string())
+}
+
+fn collect_rule_region(
+    page: usize,
+    shape: &Shape,
+    span: Span,
+    ts: Transform,
+    world: &LocalWorld,
+    map: &mut BTreeMap<RegionKey, RegionAccum>,
+) {
+    let Geometry::Line(end_pt) = shape.geometry else {
+        return;
+    };
+    let p0 = Point::zero().transform(ts);
+    let p1 = end_pt.transform(ts);
+    let dx = (p1.x.to_pt() - p0.x.to_pt()).abs();
+    let dy = (p1.y.to_pt() - p0.y.to_pt()).abs();
+    if dx < 10.0 || dy > 1.5 {
+        return;
+    }
+    let Some(file_id) = span.id() else { return };
+    let Ok(src) = world.source(file_id) else { return };
+    let Some(node) = src.find(span) else { return };
+    let mut cur = Some(node);
+    let mut line_range = None;
+    while let Some(n) = cur {
+        if n.kind() == SyntaxKind::FuncCall
+            && let Some(callee) = n.children().next()
+            && src.text().get(callee.range()) == Some("line")
+        {
+            line_range = Some(n.range());
+            break;
+        }
+        cur = n.parent().cloned();
+    }
+    let Some(r) = line_range else { return };
+    let Some(raw) = src.text().get(r.clone()).map(|s| s.to_string()) else {
+        return;
+    };
+    let thick_pt = shape
+        .stroke
+        .as_ref()
+        .map(|s| s.thickness.to_pt())
+        .unwrap_or(0.5);
+    let color = shape.stroke.as_ref().and_then(|s| match &s.paint {
+        Paint::Solid(c) => {
+            let h = c.to_hex();
+            Some(if h.len() >= 7 {
+                h[..7].to_string()
+            } else {
+                h.to_string()
+            })
+        }
+        _ => None,
+    });
+    let width = extract_typst_length_arg(&raw).unwrap_or_else(|| format!("{dx:.1}pt"));
+    let thickness = format!("{thick_pt:.2}pt")
+        .trim_end_matches("pt")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
+        + "pt";
+    let x0 = p0.x.to_pt().min(p1.x.to_pt());
+    let y0 = p0.y.to_pt().min(p1.y.to_pt());
+    let rect = Rect {
+        x: x0,
+        y: y0 - 4.0,
+        w: dx,
+        h: dy.max(thick_pt) + 8.0,
+    };
+    let key = RegionKey {
+        page,
+        file: world.rel_path(file_id),
+        start: r.start,
+        end: r.end,
+    };
+    map.entry(key)
+        .and_modify(|e| e.rects.push(rect.clone()))
+        .or_insert_with(|| RegionAccum {
+            kind: SpanKind::Rule,
+            raw,
+            text: format!("{width} · {thickness}"),
+            rects: vec![rect],
+            link: None,
+            is_image: false,
+            rule: Some(RuleMeta {
+                width,
+                thickness,
+                color: Some(color.unwrap_or_else(|| "#000000".into())),
+                supports_color: true,
+            }),
+        });
 }
 
 fn collect_text_runs(
@@ -360,6 +563,7 @@ fn collect_text_runs(
             rects: Vec::new(),
             link,
             is_image: false,
+            rule: None,
         });
         merge_line_rect(&mut entry.rects, rect);
     }
@@ -642,6 +846,14 @@ fn node_matches_kind(src: &str, start: usize, end: usize, kind: SpanKind) -> boo
     match kind {
         SpanKind::MarkupText => node.kind() == SyntaxKind::Text,
         SpanKind::StringLiteral => node.kind() == SyntaxKind::Str,
+        SpanKind::Rule => {
+            node.kind() == SyntaxKind::FuncCall
+                && node
+                    .children()
+                    .next()
+                    .and_then(|c| src.get(c.range()))
+                    == Some("line")
+        }
         SpanKind::Locked => false,
     }
 }
@@ -692,6 +904,7 @@ fn validate_and_format_edit(src: &str, req: &EditRequest) -> Result<String, Stri
     Ok(match req.kind {
         SpanKind::StringLiteral => escape_typst_str(&req.new_text),
         SpanKind::MarkupText => escape_typst_text(&req.new_text),
+        SpanKind::Rule => format_typst_rule(&req.new_text)?,
         SpanKind::Locked => unreachable!(),
     })
 }
@@ -1005,6 +1218,64 @@ mod tests {
             .unwrap_or_else(|| panic!("expected image region, got {regions:#?}"));
         assert_eq!(hit.text, "logo.svg");
         assert_eq!(hit.rects.len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extracts_and_edits_typst_line_rule() {
+        let src = "#let s(t) = [\n  *#t*\n  #block[#line(length: 100%, stroke: 0.4pt + black)]\n]\n#s(\"EDU\")";
+        let (dir, world, doc) = compile_sample("rule", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.kind == SpanKind::Rule)
+            .unwrap_or_else(|| panic!("expected Rule region, got {regions:#?}"));
+        let meta = hit.rule.as_ref().expect("expected RuleMeta");
+        assert_eq!(meta.width, "100%");
+        assert!(meta.supports_color);
+
+        let resized = apply_edit(
+            src,
+            &EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: SpanKind::Rule,
+                expected_old: hit.raw.clone(),
+                new_text: "50%|1.5pt|#2563eb".into(),
+            },
+        )
+        .unwrap();
+        assert!(resized.contains(r##"line(length: 50%, stroke: 1.5pt + rgb("#2563eb"))"##));
+
+        let removed = apply_edit(
+            src,
+            &EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: SpanKind::Rule,
+                expected_old: hit.raw.clone(),
+                new_text: "remove".into(),
+            },
+        )
+        .unwrap();
+        assert!(removed.contains("[#none]"));
+
+        assert!(
+            apply_edit(
+                src,
+                &EditRequest {
+                    file: hit.file.clone(),
+                    start: hit.start,
+                    end: hit.end,
+                    kind: SpanKind::Rule,
+                    expected_old: hit.raw.clone(),
+                    new_text: "50% + eval(\"x\")|1pt|#000000".into(),
+                },
+            )
+            .is_err()
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }
