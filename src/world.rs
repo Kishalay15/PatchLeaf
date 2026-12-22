@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
@@ -11,12 +11,24 @@ use typst::{Library, LibraryExt, World};
 use typst_kit::fonts::{FontStore, embedded, system};
 use typst_layout::PagedDocument;
 
+fn shared_fonts() -> Arc<FontStore> {
+    static FONTS: OnceLock<Arc<FontStore>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut store = FontStore::new();
+            store.extend(embedded());
+            store.extend(system());
+            Arc::new(store)
+        })
+        .clone()
+}
+
 pub struct LocalWorld {
     root: PathBuf,
     main_id: FileId,
     main_rel: String,
     library: LazyHash<Library>,
-    fonts: FontStore,
+    fonts: Arc<FontStore>,
     overrides: HashMap<PathBuf, String>,
     cache: Mutex<HashMap<FileId, Source>>,
 }
@@ -38,9 +50,7 @@ impl LocalWorld {
             .map_err(|e| format!("invalid path {file_name}: {e:?}"))?;
         let main_id = RootedPath::new(VirtualRoot::Project, vpath).intern();
 
-        let mut fonts = FontStore::new();
-        fonts.extend(embedded());
-        fonts.extend(system());
+        let fonts = shared_fonts();
 
         Ok(Self {
             root,

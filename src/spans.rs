@@ -1,0 +1,460 @@
+use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use typst::World;
+use typst::layout::{Frame, FrameItem, Point, Transform};
+use typst::syntax::{FileId, Span, SyntaxKind};
+use typst::text::TextItem;
+use typst_layout::PagedDocument;
+use crate::world::LocalWorld;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpanKind {
+    MarkupText,
+    StringLiteral,
+    Locked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EditRegion {
+    pub id: String,
+    pub page: usize,
+    pub file: String,
+    pub start: usize,
+    pub end: usize,
+    pub kind: SpanKind,
+    pub raw: String,
+    pub text: String,
+    pub rects: Vec<Rect>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EditRequest {
+    pub file: String,
+    pub start: usize,
+    pub end: usize,
+    pub kind: SpanKind,
+    pub expected_old: String,
+    pub new_text: String,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RegionKey {
+    page: usize,
+    file: String,
+    start: usize,
+    end: usize,
+}
+
+struct RegionAccum {
+    kind: SpanKind,
+    raw: String,
+    text: String,
+    rects: Vec<Rect>,
+}
+
+pub fn extract_edit_regions(doc: &PagedDocument, world: &LocalWorld) -> Vec<EditRegion> {
+    let mut map: BTreeMap<RegionKey, RegionAccum> = BTreeMap::new();
+    for (page_idx, page) in doc.pages().iter().enumerate() {
+        walk_frame(page_idx, &page.frame, Transform::identity(), world, &mut map);
+    }
+    map.into_iter()
+        .enumerate()
+        .map(|(idx, (k, v))| EditRegion {
+            id: format!("r{idx}"),
+            page: k.page,
+            file: k.file,
+            start: k.start,
+            end: k.end,
+            kind: v.kind,
+            raw: v.raw,
+            text: v.text,
+            rects: v.rects,
+        })
+        .collect()
+}
+
+fn walk_frame(
+    page: usize,
+    frame: &Frame,
+    ts: Transform,
+    world: &LocalWorld,
+    map: &mut BTreeMap<RegionKey, RegionAccum>,
+) {
+    for (pos, item) in frame.items() {
+        let local_ts = ts.pre_concat(Transform::translate(pos.x, pos.y));
+        match item {
+            FrameItem::Group(group) => {
+                let child_ts = local_ts.pre_concat(group.transform);
+                walk_frame(page, &group.frame, child_ts, world, map);
+            }
+            FrameItem::Text(text) => {
+                collect_text_runs(page, text, local_ts, world, map);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_text_runs(
+    page: usize,
+    text: &TextItem,
+    ts: Transform,
+    world: &LocalWorld,
+    map: &mut BTreeMap<RegionKey, RegionAccum>,
+) {
+    let metrics = text.font.metrics();
+    let asc = metrics.ascender.at(text.size);
+    let desc = metrics.descender.at(text.size);
+
+    let mut x_cursor = typst::layout::Abs::zero();
+    let mut i = 0;
+    while i < text.glyphs.len() {
+        let span = text.glyphs[i].span.0;
+        let run_start = x_cursor;
+        let mut text_start = usize::MAX;
+        let mut text_end = 0usize;
+        while i < text.glyphs.len() && text.glyphs[i].span.0 == span {
+            let r = text.glyphs[i].range();
+            text_start = text_start.min(r.start);
+            text_end = text_end.max(r.end);
+            x_cursor += text.glyphs[i].x_advance.at(text.size);
+            i += 1;
+        }
+        let run_end = x_cursor;
+        if run_end <= run_start {
+            continue;
+        }
+        let run_text = if text_start < text_end {
+            text.text.get(text_start..text_end).unwrap_or("")
+        } else {
+            ""
+        };
+        let Some((file, start, end, kind, raw, display)) = classify_span(span, run_text, world)
+        else {
+            continue;
+        };
+
+        let p0 = Point::new(run_start, -asc).transform(ts);
+        let p1 = Point::new(run_end, -desc).transform(ts);
+        let rect = Rect {
+            x: p0.x.to_pt().min(p1.x.to_pt()),
+            y: p0.y.to_pt().min(p1.y.to_pt()),
+            w: (p1.x.to_pt() - p0.x.to_pt()).abs(),
+            h: (p1.y.to_pt() - p0.y.to_pt()).abs(),
+        };
+
+        let key = RegionKey { page, file, start, end };
+        let entry = map.entry(key).or_insert_with(|| RegionAccum {
+            kind,
+            raw,
+            text: display,
+            rects: Vec::new(),
+        });
+        merge_line_rect(&mut entry.rects, rect);
+    }
+}
+
+fn merge_line_rect(rects: &mut Vec<Rect>, next: Rect) {
+    if let Some(prev) = rects.iter_mut().find(|r| {
+        (r.y - next.y).abs() < 2.0
+            && (r.h - next.h).abs() < 3.0
+            && next.x <= r.x + r.w + 8.0
+            && r.x <= next.x + next.w + 8.0
+    }) {
+        let x0 = prev.x.min(next.x);
+        let y0 = prev.y.min(next.y);
+        let x1 = (prev.x + prev.w).max(next.x + next.w);
+        let y1 = (prev.y + prev.h).max(next.y + next.h);
+        prev.x = x0;
+        prev.y = y0;
+        prev.w = x1 - x0;
+        prev.h = y1 - y0;
+    } else {
+        rects.push(next);
+    }
+}
+
+fn classify_span(
+    span: Span,
+    run_text: &str,
+    world: &LocalWorld,
+) -> Option<(String, usize, usize, SpanKind, String, String)> {
+    let file_id: FileId = span.id()?;
+    let src = world.source(file_id).ok()?;
+    let node = src.find(span)?;
+    let range = node.range();
+    let raw = src.text().get(range.clone())?.to_string();
+    let file = world.rel_path(file_id);
+
+    match node.kind() {
+        SyntaxKind::Text => Some((file, range.start, range.end, SpanKind::MarkupText, raw.clone(), raw)),
+        SyntaxKind::Str => match unescape_typst_str(&raw) {
+            Some(s) => Some((file, range.start, range.end, SpanKind::StringLiteral, raw, s)),
+            None => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw)),
+        },
+        SyntaxKind::FuncCall if !run_text.is_empty() => {
+            if let Some((s, e, sraw, unesc)) = find_unique_str_arg(&node, src.text(), run_text) {
+                Some((file, s, e, SpanKind::StringLiteral, sraw, unesc))
+            } else {
+                Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw))
+            }
+        }
+        _ => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw)),
+    }
+}
+
+/// If a FuncCall has exactly one literal string argument whose unescaped value
+/// matches the rendered text run, map edits straight to that argument's byte range.
+fn find_unique_str_arg(
+    call_node: &typst::syntax::LinkedNode<'_>,
+    src_text: &str,
+    rendered: &str,
+) -> Option<(usize, usize, String, String)> {
+    let args = call_node
+        .children()
+        .find(|c| c.kind() == SyntaxKind::Args)?;
+    let mut found: Option<(usize, usize, String, String)> = None;
+    for child in args.children() {
+        let candidate = if child.kind() == SyntaxKind::Str {
+            Some(child)
+        } else if child.kind() == SyntaxKind::Named {
+            child.children().find(|c| c.kind() == SyntaxKind::Str)
+        } else {
+            None
+        };
+        let Some(str_node) = candidate else { continue };
+        let r = str_node.range();
+        let Some(sraw) = src_text.get(r.clone()) else { continue };
+        let Some(unesc) = unescape_typst_str(sraw) else { continue };
+        if unesc == rendered {
+            if found.is_some() {
+                return None; // ambiguous
+            }
+            found = Some((r.start, r.end, sraw.to_string(), unesc));
+        }
+    }
+    found
+}
+
+fn unescape_typst_str(raw: &str) -> Option<String> {
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+fn escape_typst_str(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn escape_typst_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '#' | '$' | '*' | '_' | '[' | ']' | '@' | '<' | '>' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn apply_edit(src: &str, req: &EditRequest) -> Result<String, String> {
+    if req.kind == SpanKind::Locked {
+        return Err("computed text is locked and cannot be edited directly".into());
+    }
+    if req.start > req.end || req.end > src.len() {
+        return Err("edit range out of bounds".into());
+    }
+    if !src.is_char_boundary(req.start) || !src.is_char_boundary(req.end) {
+        return Err("edit range splits a UTF-8 character".into());
+    }
+    let current = &src[req.start..req.end];
+    if current != req.expected_old {
+        return Err("source changed since preview loaded; reload and retry".into());
+    }
+    let replacement = match req.kind {
+        SpanKind::StringLiteral => escape_typst_str(&req.new_text),
+        SpanKind::MarkupText => escape_typst_text(&req.new_text),
+        SpanKind::Locked => unreachable!(),
+    };
+    let mut out = String::with_capacity(src.len() + replacement.len());
+    out.push_str(&src[..req.start]);
+    out.push_str(&replacement);
+    out.push_str(&src[req.end..]);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn compile_sample(name: &str, content: &str) -> (PathBuf, LocalWorld, PagedDocument) {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("typst_span_{name}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("doc.typ");
+        fs::write(&file, content).unwrap();
+        let world = LocalWorld::new(file).unwrap();
+        let doc = world.compile().unwrap();
+        (dir, world, doc)
+    }
+
+    #[test]
+    fn groups_multiline_span_rects() {
+        let src = "#set page(width: 6cm, height: auto, margin: 0.5cm)\nThis is one single long sentence that definitely wraps across multiple lines inside the page.";
+        let (dir, world, doc) = compile_sample("wrap", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.text.contains("definitely wraps"))
+            .expect("expected wrapped sentence region");
+        assert_eq!(hit.kind, SpanKind::MarkupText);
+        assert!(hit.rects.len() >= 2, "expected >=2 rects, got {}", hit.rects.len());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extracts_and_escapes_macro_string_arg() {
+        let src = "#let f(s) = s\n#f(\"Hello\")";
+        let (dir, world, doc) = compile_sample("strarg", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.text == "Hello")
+            .expect("expected string arg region");
+        assert_eq!(hit.kind, SpanKind::StringLiteral);
+        assert_eq!(hit.raw, "\"Hello\"");
+        let req = EditRequest {
+            file: hit.file.clone(),
+            start: hit.start,
+            end: hit.end,
+            kind: hit.kind,
+            expected_old: hit.raw.clone(),
+            new_text: "He said \"hi\" \\ ok".into(),
+        };
+        let patched = apply_edit(src, &req).unwrap();
+        assert_eq!(patched, "#let f(s) = s\n#f(\"He said \\\"hi\\\" \\\\ ok\")");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn escapes_markup_specials_and_compiles() {
+        let src = "Plain text";
+        let (dir, world, doc) = compile_sample("esc", src);
+        let hit = extract_edit_regions(&doc, &world)
+            .into_iter()
+            .find(|r| r.text == "Plain text")
+            .unwrap();
+        let req = EditRequest {
+            file: hit.file.clone(),
+            start: hit.start,
+            end: hit.end,
+            kind: hit.kind,
+            expected_old: hit.raw.clone(),
+            new_text: "C# $100 *bold* _it_ [box] @ref <lbl> `code` \\".into(),
+        };
+        let patched = apply_edit(src, &req).unwrap();
+        let mut w = world;
+        w.set_override(&dir.join("doc.typ"), patched);
+        assert!(w.compile().is_ok(), "escaped markup must compile cleanly");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_stale_or_invalid_range() {
+        let src = "héllo world";
+        let stale = EditRequest {
+            file: "doc.typ".into(),
+            start: 0,
+            end: 6,
+            kind: SpanKind::MarkupText,
+            expected_old: "WRONG".into(),
+            new_text: "ok".into(),
+        };
+        assert!(apply_edit(src, &stale).is_err());
+
+        let oob = EditRequest {
+            file: "doc.typ".into(),
+            start: 0,
+            end: 999,
+            kind: SpanKind::MarkupText,
+            expected_old: "".into(),
+            new_text: "ok".into(),
+        };
+        assert!(apply_edit(src, &oob).is_err());
+
+        let bad_utf8 = EditRequest {
+            file: "doc.typ".into(),
+            start: 2,
+            end: 6,
+            kind: SpanKind::MarkupText,
+            expected_old: "".into(),
+            new_text: "ok".into(),
+        };
+        assert!(apply_edit(src, &bad_utf8).is_err());
+
+        let locked = EditRequest {
+            file: "doc.typ".into(),
+            start: 0,
+            end: 6,
+            kind: SpanKind::Locked,
+            expected_old: "héllo".into(),
+            new_text: "ok".into(),
+        };
+        assert!(apply_edit(src, &locked).is_err());
+    }
+
+    #[test]
+    fn locks_computed_span() {
+        let src = "#let a = \"foo\"\n#let b = \"bar\"\n#(a + b)";
+        let (dir, world, doc) = compile_sample("computed", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.text.contains("foobar") || r.raw.contains("a + b"))
+            .expect("expected computed span region");
+        assert_eq!(hit.kind, SpanKind::Locked);
+        let _ = fs::remove_dir_all(dir);
+    }
+}
