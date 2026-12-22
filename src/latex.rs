@@ -145,10 +145,11 @@ impl LatexWorld {
                 .map_err(|e| format!("pdftotext failed: {e}"))?;
             let bbox_xml = String::from_utf8_lossy(&bbox_out.stdout);
             let parsed_pages = parse_bbox_pages(&bbox_xml);
-            let tex_entries = extract_latex_entries(&src_text, &self.main_rel);
+            let (tex_entries, tex_images) = extract_latex_entries(&src_text, &self.main_rel);
 
             let mut pages = Vec::with_capacity(parsed_pages.len());
-            for (idx, pg) in parsed_pages.into_iter().enumerate() {
+            let mut svg_images: Vec<(usize, Rect)> = Vec::new();
+            for (idx, pg) in parsed_pages.iter().enumerate() {
                 let pnum = (idx + 1).to_string();
                 let svg_path = tmp.join(format!("page_{pnum}.svg"));
                 let svg_out = Command::new("pdftocairo")
@@ -168,12 +169,33 @@ impl LatexWorld {
                 }
                 let svg = fs::read_to_string(&svg_path)
                     .map_err(|e| format!("cannot read SVG: {e}"))?;
-                let regions = match_lines_to_regions(idx, &pg.lines, &tex_entries);
+                for r in parse_svg_images(&svg) {
+                    svg_images.push((idx, r));
+                }
                 pages.push(PagePayload {
                     width: pg.width,
                     height: pg.height,
                     svg,
-                    regions,
+                    regions: Vec::new(),
+                });
+            }
+            let matched = match_entries_to_regions(&parsed_pages, &tex_entries);
+            for (pg_payload, regs) in pages.iter_mut().zip(matched) {
+                pg_payload.regions = regs;
+            }
+            for (img_entry, (pidx, rect)) in tex_images.into_iter().zip(svg_images) {
+                pages[pidx].regions.push(EditRegion {
+                    id: format!("li{pidx}_{}_{}", img_entry.start, img_entry.end),
+                    page: pidx,
+                    file: img_entry.file,
+                    start: img_entry.start,
+                    end: img_entry.end,
+                    kind: SpanKind::StringLiteral,
+                    raw: img_entry.raw,
+                    text: img_entry.text,
+                    rects: vec![rect],
+                    link: None,
+                    is_image: true,
                 });
             }
             Ok(pages)
@@ -198,18 +220,15 @@ fn detect_engine(src: &str) -> &'static str {
     }
 }
 
-struct BboxLine {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    text: String,
+struct BboxWord {
+    rect: Rect,
+    norm: String,
 }
 
 struct BboxPage {
     width: f64,
     height: f64,
-    lines: Vec<BboxLine>,
+    words: Vec<BboxWord>,
 }
 
 fn attr_f64(tag: &str, name: &str) -> Option<f64> {
@@ -227,10 +246,106 @@ fn decode_xml_entities(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn fold_match(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            c if c.is_whitespace() => {}
+            '\u{00AD}' => {}
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{2010}' | '\u{2011}' | '–' | '—' | '−' => out.push('-'),
+            '‘' | '’' => out.push('\''),
+            '“' | '”' => out.push('"'),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_latex_display(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let rest = &raw[i..];
+            if let Some(after) = rest.strip_prefix("\\textbackslash{}") {
+                out.push('\\');
+                i = raw.len() - after.len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("\\textasciitilde{}") {
+                out.push('~');
+                i = raw.len() - after.len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("\\textasciicircum{}") {
+                out.push('^');
+                i = raw.len() - after.len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("\\~{}") {
+                out.push('~');
+                i = raw.len() - after.len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("\\^{}") {
+                out.push('^');
+                i = raw.len() - after.len();
+                continue;
+            }
+            if i + 1 < bytes.len() {
+                let next = raw[i + 1..].chars().next().unwrap();
+                match next {
+                    '&' | '%' | '$' | '#' | '_' | '{' | '}' => {
+                        out.push(next);
+                        i += 1 + next.len_utf8();
+                        continue;
+                    }
+                    ',' | ';' | ':' | ' ' => {
+                        out.push(' ');
+                        i += 1 + next.len_utf8();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let rest = &raw[i..];
+        if rest.starts_with("---") {
+            out.push('—');
+            i += 3;
+            continue;
+        }
+        if rest.starts_with("--") {
+            out.push('–');
+            i += 2;
+            continue;
+        }
+        if rest.starts_with("``") {
+            out.push('“');
+            i += 2;
+            continue;
+        }
+        if rest.starts_with("''") {
+            out.push('”');
+            i += 2;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(if ch == '~' { ' ' } else { ch });
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn parse_bbox_pages(xml: &str) -> Vec<BboxPage> {
     let mut pages = Vec::new();
     let mut cur_page: Option<BboxPage> = None;
-    let mut cur_line: Option<(f64, f64, f64, f64, Vec<String>)> = None;
 
     for raw in xml.split('<') {
         if raw.is_empty() {
@@ -246,36 +361,31 @@ fn parse_bbox_pages(xml: &str) -> Vec<BboxPage> {
             cur_page = Some(BboxPage {
                 width,
                 height,
-                lines: Vec::new(),
+                words: Vec::new(),
             });
         } else if tag.starts_with("/page") {
             if let Some(pg) = cur_page.take() {
                 pages.push(pg);
             }
-        } else if tag.starts_with("line ") {
-            let x0 = attr_f64(tag, "xMin").unwrap_or(0.0);
-            let y0 = attr_f64(tag, "yMin").unwrap_or(0.0);
-            let x1 = attr_f64(tag, "xMax").unwrap_or(x0);
-            let y1 = attr_f64(tag, "yMax").unwrap_or(y0);
-            cur_line = Some((x0, y0, x1 - x0, y1 - y0, Vec::new()));
         } else if tag.starts_with("word ") {
-            if let Some(ref mut ln) = cur_line {
-                let w = decode_xml_entities(body.trim());
-                if !w.is_empty() {
-                    ln.4.push(w);
+            if let Some(pg) = cur_page.as_mut() {
+                let text = decode_xml_entities(body.trim());
+                let norm = fold_match(&text);
+                if !norm.is_empty() {
+                    let x0 = attr_f64(tag, "xMin").unwrap_or(0.0);
+                    let y0 = attr_f64(tag, "yMin").unwrap_or(0.0);
+                    let x1 = attr_f64(tag, "xMax").unwrap_or(x0);
+                    let y1 = attr_f64(tag, "yMax").unwrap_or(y0);
+                    pg.words.push(BboxWord {
+                        rect: Rect {
+                            x: x0,
+                            y: y0,
+                            w: x1 - x0,
+                            h: y1 - y0,
+                        },
+                        norm,
+                    });
                 }
-            }
-        } else if tag.starts_with("/line") {
-            if let (Some(pg), Some((x, y, w, h, words))) = (cur_page.as_mut(), cur_line.take())
-                && !words.is_empty()
-            {
-                pg.lines.push(BboxLine {
-                    x,
-                    y,
-                    w,
-                    h,
-                    text: words.join(" "),
-                });
             }
         }
     }
@@ -288,30 +398,7 @@ struct TexEntry {
     end: usize,
     raw: String,
     text: String,
-    norm: String,
     link: Option<LinkTarget>,
-}
-
-fn normalize_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn strip_tex_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'%' {
-            let mut backslashes = 0;
-            let mut j = i;
-            while j > 0 && bytes[j - 1] == b'\\' {
-                backslashes += 1;
-                j -= 1;
-            }
-            if backslashes % 2 == 0 {
-                return &line[..i];
-            }
-        }
-    }
-    line
 }
 
 fn find_brace_group(s: &str, open_idx: usize) -> Option<(usize, usize)> {
@@ -338,157 +425,753 @@ fn find_brace_group(s: &str, open_idx: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Extract editable literal entries from the `.tex` body (after `\begin{document}`):
-/// handles `\href{url}{label}`, `\textbf{...}`/`\textit{...}`/`\emph{...}`, and plain text lines.
-fn extract_latex_entries(src: &str, file: &str) -> Vec<TexEntry> {
-    let body_start = src
-        .find("\\begin{document}")
+fn skip_opt_bracket(s: &str, mut i: usize) -> usize {
+    let bytes = s.as_bytes();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return i;
+    }
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_ws(s: &str, mut i: usize) -> usize {
+    let bytes = s.as_bytes();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn skip_command_args(s: &str, mut i: usize, max_groups: usize) -> usize {
+    if s.as_bytes().get(i) == Some(&b'*') {
+        i += 1;
+    }
+    i = skip_opt_bracket(s, i);
+    for _ in 0..max_groups {
+        let j = skip_ws(s, i);
+        if let Some((_, ge)) = find_brace_group(s, j) {
+            i = ge + 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_comment_to_eol(s: &str, mut i: usize) -> usize {
+    let bytes = s.as_bytes();
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn safe_escape_len(s: &str, i: usize) -> Option<usize> {
+    let rest = &s[i..];
+    for pat in [
+        "\\textbackslash{}",
+        "\\textasciitilde{}",
+        "\\textasciicircum{}",
+        "\\~{}",
+        "\\^{}",
+    ] {
+        if rest.starts_with(pat) {
+            return Some(pat.len());
+        }
+    }
+    let mut chars = rest.strip_prefix('\\')?.chars();
+    let c = chars.next()?;
+    if matches!(c, '&' | '%' | '$' | '#' | '_' | '{' | '}' | ',' | ';' | ':' | ' ') {
+        Some(1 + c.len_utf8())
+    } else {
+        None
+    }
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn flush_text_run(src: &str, start: usize, end: usize, file: &str, out: &mut Vec<TexEntry>) {
+    if start >= end {
+        return;
+    }
+    let slice = &src[start..end];
+    let trimmed = slice.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let lead = slice.len() - slice.trim_start().len();
+    let rs = start + lead;
+    let re = rs + trimmed.len();
+    let display = collapse_ws(&unescape_latex_display(trimmed));
+    let folded = fold_match(&display);
+    if folded.chars().count() < 2 && !folded.chars().any(|c| c.is_alphanumeric()) {
+        return;
+    }
+    if folded.is_empty() || !display.chars().any(|c| c.is_alphanumeric()) {
+        return;
+    }
+    out.push(TexEntry {
+        file: file.to_string(),
+        start: rs,
+        end: re,
+        raw: trimmed.to_string(),
+        text: display,
+        link: None,
+    });
+}
+
+fn attr_str<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!("{name}=\"");
+    let start = tag.find(&key)? + key.len();
+    let end = start + tag[start..].find('"')?;
+    Some(&tag[start..end])
+}
+
+fn parse_matrix(transform: &str) -> Option<[f64; 6]> {
+    let inner = transform.strip_prefix("matrix(")?.strip_suffix(')')?;
+    let nums: Vec<f64> = inner
+        .split([',', ' '])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if nums.len() == 6 {
+        Some([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]])
+    } else {
+        None
+    }
+}
+
+fn transformed_rect(x: f64, y: f64, w: f64, h: f64, m: [f64; 6]) -> Rect {
+    let [a, b, c, d, e, f] = m;
+    let pts = [
+        (a * x + c * y + e, b * x + d * y + f),
+        (a * (x + w) + c * y + e, b * (x + w) + d * y + f),
+        (a * x + c * (y + h) + e, b * x + d * (y + h) + f),
+        (a * (x + w) + c * (y + h) + e, b * (x + w) + d * (y + h) + f),
+    ];
+    let x0 = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let y0 = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let x1 = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let y1 = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    }
+}
+
+fn parse_svg_images(svg: &str) -> Vec<Rect> {
+    let mut defs: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
+    let mut rects = Vec::new();
+    for raw in svg.split('<') {
+        let Some(gt) = raw.find('>') else { continue };
+        let tag = &raw[..gt];
+        if tag.starts_with("image ") {
+            let x = attr_f64(tag, "x").unwrap_or(0.0);
+            let y = attr_f64(tag, "y").unwrap_or(0.0);
+            let w = attr_f64(tag, "width").unwrap_or(0.0);
+            let h = attr_f64(tag, "height").unwrap_or(0.0);
+            if let Some(id) = attr_str(tag, "id") {
+                defs.insert(id.to_string(), (x, y, w, h));
+            } else if w > 0.0 && h > 0.0 {
+                let m = attr_str(tag, "transform")
+                    .and_then(parse_matrix)
+                    .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                rects.push(transformed_rect(x, y, w, h, m));
+            }
+        } else if tag.starts_with("use ") {
+            let href = attr_str(tag, "xlink:href").or_else(|| attr_str(tag, "href"));
+            if let Some(id) = href.and_then(|h| h.strip_prefix('#'))
+                && let Some(&(x, y, w, h)) = defs.get(id)
+                && w > 0.0
+                && h > 0.0
+            {
+                let m = attr_str(tag, "transform")
+                    .and_then(parse_matrix)
+                    .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                rects.push(transformed_rect(x, y, w, h, m));
+            }
+        }
+    }
+    rects
+}
+
+/// Extract editable leaf entries from preamble (`\name`/`\address`) and body, plus `\includegraphics` images.
+fn extract_latex_entries(src: &str, file: &str) -> (Vec<TexEntry>, Vec<TexEntry>) {
+    let mut entries = Vec::new();
+    let mut images = Vec::new();
+    let doc_begin = src.find("\\begin{document}");
+    let body_start = doc_begin
         .map(|i| i + "\\begin{document}".len())
         .unwrap_or(0);
     let body_end = src.find("\\end{document}").unwrap_or(src.len());
-    let body = &src[body_start..body_end];
-    let mut entries = Vec::new();
-    let mut offset = body_start;
 
-    for raw_line in body.split_inclusive('\n') {
-        let code = strip_tex_comment(raw_line.trim_end_matches('\n').trim_end_matches('\r'));
-        // 1. Extract \href{url}{label} pairs
-        let mut scan = 0;
-        while let Some(pos) = code[scan..].find("\\href{") {
-            let abs = scan + pos;
-            let url_open = abs + "\\href".len();
-            if let Some((us, ue)) = find_brace_group(code, url_open)
-                && let Some((ls, le)) = find_brace_group(code, ue + 1)
-            {
-                let url = code[us..ue].to_string();
-                let label = code[ls..le].to_string();
-                let norm = normalize_ws(&label);
-                if !norm.is_empty() {
-                    entries.push(TexEntry {
-                        file: file.to_string(),
-                        start: offset + ls,
-                        end: offset + le,
-                        raw: label.clone(),
-                        text: label,
-                        norm,
-                        link: Some(LinkTarget {
-                            start: offset + us,
-                            end: offset + ue,
-                            raw: url.clone(),
-                            url,
-                        }),
-                    });
-                }
-                scan = le + 1;
-                continue;
-            }
-            break;
-        }
-
-        // 2. Extract plain text runs (skip lines that are pure commands/environments)
-        let trimmed = code.trim();
-        let lead_ws = code.len() - code.trim_start().len();
-        if !trimmed.is_empty()
-            && !trimmed.starts_with('\\')
-            && !trimmed.contains('{')
-            && !trimmed.contains('}')
-        {
-            let norm = normalize_ws(trimmed);
-            if norm.len() >= 2 {
-                entries.push(TexEntry {
-                    file: file.to_string(),
-                    start: offset + lead_ws,
-                    end: offset + lead_ws + trimmed.len(),
-                    raw: trimmed.to_string(),
-                    text: trimmed.to_string(),
-                    norm,
-                    link: None,
-                });
-            }
-        } else {
-            // 3. Extract simple \textbf{...} / \textit{...} / \emph{...} / \item ... text
-            for cmd in ["\\textbf{", "\\textit{", "\\emph{"] {
-                let mut cs = 0;
-                while let Some(p) = code[cs..].find(cmd) {
-                    let abs = cs + p;
-                    let open = abs + cmd.len() - 1;
-                    if let Some((is, ie)) = find_brace_group(code, open) {
-                        let inner = &code[is..ie];
-                        let norm = normalize_ws(inner);
-                        if !norm.is_empty() && !inner.contains('\\') && !inner.contains('{') {
-                            entries.push(TexEntry {
-                                file: file.to_string(),
-                                start: offset + is,
-                                end: offset + ie,
-                                raw: inner.to_string(),
-                                text: inner.to_string(),
-                                norm,
-                                link: None,
-                            });
-                        }
-                        cs = ie + 1;
-                        continue;
-                    }
-                    break;
-                }
-            }
-            if let Some(rest) = trimmed.strip_prefix("\\item ") {
-                let clean = rest.trim();
-                let clean_lead = code.find(clean).unwrap_or(0);
-                if !clean.is_empty() && !clean.contains('\\') && !clean.contains('{') {
-                    entries.push(TexEntry {
-                        file: file.to_string(),
-                        start: offset + clean_lead,
-                        end: offset + clean_lead + clean.len(),
-                        raw: clean.to_string(),
-                        text: clean.to_string(),
-                        norm: normalize_ws(clean),
-                        link: None,
-                    });
-                }
-            }
-        }
-        offset += raw_line.len();
+    if let Some(pre_end) = doc_begin {
+        scan_preamble(src, 0, pre_end, file, &mut entries, &mut images);
     }
-    entries
+    scan_tex_range(src, body_start, body_end, file, &mut entries, &mut images);
+    (entries, images)
 }
 
-fn match_lines_to_regions(page: usize, lines: &[BboxLine], entries: &[TexEntry]) -> Vec<EditRegion> {
-    let mut map: BTreeMap<(usize, usize), EditRegion> = BTreeMap::new();
-    for e in entries {
-        // Match only when entry text appears inside a rendered line (handles inline macros & hrefs).
-        for ln in lines {
-            let ln_norm = normalize_ws(&ln.text);
-            if e.norm.len() < 2 {
-                continue;
+fn scan_preamble(
+    src: &str,
+    mut i: usize,
+    end: usize,
+    file: &str,
+    out: &mut Vec<TexEntry>,
+    images: &mut Vec<TexEntry>,
+) {
+    let bytes = src.as_bytes();
+    while i < end {
+        match bytes[i] {
+            b'%' => i = skip_comment_to_eol(src, i),
+            b'\\' => {
+                let cmd_start = i;
+                i += 1;
+                if i < end && bytes[i].is_ascii_alphabetic() {
+                    while i < end && bytes[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    let cmd = &src[cmd_start + 1..i];
+                    match cmd {
+                        "newcommand" | "renewcommand" | "providecommand" => {
+                            let mut j = skip_ws(src, i);
+                            if bytes.get(j) == Some(&b'*') {
+                                j += 1;
+                            }
+                            j = skip_ws(src, j);
+                            if let Some((_, ge)) = find_brace_group(src, j) {
+                                j = ge + 1;
+                            } else if bytes.get(j) == Some(&b'\\') {
+                                j += 1;
+                                while j < end && bytes[j].is_ascii_alphabetic() {
+                                    j += 1;
+                                }
+                            }
+                            j = skip_opt_bracket(src, j);
+                            j = skip_opt_bracket(src, j);
+                            let k = skip_ws(src, j);
+                            if let Some((_, be)) = find_brace_group(src, k) {
+                                i = be + 1;
+                            } else {
+                                i = j;
+                            }
+                        }
+                        "newenvironment" | "renewenvironment" => {
+                            let mut j = skip_command_args(src, i, 1);
+                            j = skip_opt_bracket(src, j);
+                            j = skip_opt_bracket(src, j);
+                            i = skip_command_args(src, j, 2);
+                        }
+                        "def" | "edef" | "gdef" | "xdef" => {
+                            // skip control sequence and its replacement brace group
+                            i = skip_ws(src, i);
+                            while i < end && bytes[i] != b'{' && bytes[i] != b'\n' {
+                                i += 1;
+                            }
+                            if let Some((_, be)) = find_brace_group(src, i) {
+                                i = be + 1;
+                            }
+                        }
+                        "name" | "address" => {
+                            let j = skip_ws(src, i);
+                            if let Some((gs, ge)) = find_brace_group(src, j) {
+                                scan_tex_range(src, gs, ge, file, out, images);
+                                i = ge + 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if i < end {
+                    i += src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                }
             }
-            if ln_norm == e.norm || (e.norm.len() >= 4 && ln_norm.contains(&e.norm)) {
-                let rect = Rect {
-                    x: ln.x,
-                    y: ln.y,
-                    w: ln.w,
-                    h: ln.h,
-                };
-                map.entry((e.start, e.end))
-                    .and_modify(|r| r.rects.push(rect.clone()))
-                    .or_insert_with(|| EditRegion {
-                        id: format!("l{page}_{}_{}", e.start, e.end),
-                        page,
-                        file: e.file.clone(),
-                        start: e.start,
-                        end: e.end,
-                        kind: SpanKind::MarkupText,
-                        raw: e.raw.clone(),
-                        text: e.text.clone(),
-                        rects: vec![rect],
-                        link: e.link.clone(),
-                        is_image: false,
-                    });
-                break;
-            }
+            _ => i += 1,
         }
     }
-    map.into_values().collect()
+}
+
+fn scan_tex_range(
+    src: &str,
+    start: usize,
+    end: usize,
+    file: &str,
+    out: &mut Vec<TexEntry>,
+    images: &mut Vec<TexEntry>,
+) {
+    let bytes = src.as_bytes();
+    let mut i = start;
+    let mut run_start = start;
+
+    while i < end {
+        match bytes[i] {
+            b'%' => {
+                flush_text_run(src, run_start, i, file, out);
+                i = skip_comment_to_eol(src, i);
+                run_start = i;
+            }
+            b'&' | b'$' => {
+                flush_text_run(src, run_start, i, file, out);
+                if bytes[i] == b'$' {
+                    // skip inline math `$...$`
+                    i += 1;
+                    while i < end && bytes[i] != b'$' {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                i += 1;
+                run_start = i;
+            }
+            b'\n' => {
+                let mut j = i + 1;
+                let mut blank = false;
+                while j < end && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\r') {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'\n') {
+                    blank = true;
+                }
+                if blank {
+                    flush_text_run(src, run_start, i, file, out);
+                    i = j + 1;
+                    run_start = i;
+                } else {
+                    i += 1;
+                }
+            }
+            b'{' => {
+                flush_text_run(src, run_start, i, file, out);
+                if let Some((gs, ge)) = find_brace_group(src, i) {
+                    scan_tex_range(src, gs, ge, file, out, images);
+                    i = (ge + 1).min(end);
+                } else {
+                    i += 1;
+                }
+                run_start = i;
+            }
+            b'}' => {
+                flush_text_run(src, run_start, i, file, out);
+                i += 1;
+                run_start = i;
+            }
+            b'\\' => {
+                if let Some(len) = safe_escape_len(src, i) {
+                    i += len;
+                    continue;
+                }
+                flush_text_run(src, run_start, i, file, out);
+                let cmd_start = i;
+                i += 1;
+                if i >= end {
+                    run_start = end;
+                    break;
+                }
+                if bytes[i] == b'\\' {
+                    i += 1;
+                    if bytes.get(i) == Some(&b'*') {
+                        i += 1;
+                    }
+                    i = skip_opt_bracket(src, i).min(end);
+                    run_start = i;
+                    continue;
+                }
+                if !bytes[i].is_ascii_alphabetic() {
+                    i += src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                    run_start = i;
+                    continue;
+                }
+                while i < end && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                let cmd = &src[cmd_start + 1..i];
+                match cmd {
+                    "href" => {
+                        let u_open = skip_ws(src, i);
+                        if let Some((us, ue)) = find_brace_group(src, u_open) {
+                            let l_open = skip_ws(src, ue + 1);
+                            if let Some((ls, le)) = find_brace_group(src, l_open) {
+                                let url = src[us..ue].to_string();
+                                let label = src[ls..le].to_string();
+                                let display = collapse_ws(&unescape_latex_display(&label));
+                                if !fold_match(&display).is_empty() {
+                                    out.push(TexEntry {
+                                        file: file.to_string(),
+                                        start: ls,
+                                        end: le,
+                                        raw: label,
+                                        text: display,
+                                        link: Some(LinkTarget {
+                                            start: us,
+                                            end: ue,
+                                            raw: url.clone(),
+                                            url,
+                                        }),
+                                    });
+                                }
+                                i = (le + 1).min(end);
+                                run_start = i;
+                                continue;
+                            }
+                        }
+                        run_start = i;
+                    }
+                    "begin" => {
+                        let e_open = skip_ws(src, i);
+                        if let Some((es, ee)) = find_brace_group(src, e_open) {
+                            let env = &src[es..ee];
+                            let mut j = ee + 1;
+                            if matches!(
+                                env,
+                                "tabular" | "tabularx" | "array" | "longtable" | "minipage"
+                            ) {
+                                j = skip_opt_bracket(src, j);
+                                if env == "tabularx" {
+                                    j = skip_command_args(src, j, 1);
+                                }
+                                j = skip_command_args(src, j, 1);
+                            } else if !matches!(
+                                env,
+                                "document"
+                                    | "itemize"
+                                    | "enumerate"
+                                    | "description"
+                                    | "center"
+                                    | "flushleft"
+                                    | "flushright"
+                                    | "quote"
+                                    | "figure"
+                                    | "table"
+                            ) {
+                                // Environment title arg, e.g. `\begin{rSection}{Education}`
+                                j = skip_opt_bracket(src, j);
+                                let t_open = skip_ws(src, j);
+                                if let Some((ts, te)) = find_brace_group(src, t_open) {
+                                    scan_tex_range(src, ts, te, file, out, images);
+                                    j = te + 1;
+                                }
+                            } else {
+                                j = skip_opt_bracket(src, j);
+                            }
+                            i = j.min(end);
+                        }
+                        run_start = i;
+                    }
+                    "end" => {
+                        i = skip_command_args(src, i, 1).min(end);
+                        run_start = i;
+                    }
+                    "item" => {
+                        i = skip_opt_bracket(src, i).min(end);
+                        run_start = i;
+                    }
+                    "textcolor" | "colorbox" => {
+                        let j = skip_command_args(src, i, 1);
+                        let g_open = skip_ws(src, j);
+                        if let Some((gs, ge)) = find_brace_group(src, g_open) {
+                            scan_tex_range(src, gs, ge, file, out, images);
+                            i = (ge + 1).min(end);
+                        } else {
+                            i = j.min(end);
+                        }
+                        run_start = i;
+                    }
+                    "includegraphics" => {
+                        let mut j = i;
+                        if bytes.get(j) == Some(&b'*') {
+                            j += 1;
+                        }
+                        j = skip_opt_bracket(src, j);
+                        j = skip_ws(src, j);
+                        if let Some((ps, pe)) = find_brace_group(src, j) {
+                            let path = src[ps..pe].to_string();
+                            images.push(TexEntry {
+                                file: file.to_string(),
+                                start: ps,
+                                end: pe,
+                                raw: path.clone(),
+                                text: path,
+                                link: None,
+                            });
+                            i = (pe + 1).min(end);
+                        } else {
+                            i = j.min(end);
+                        }
+                        run_start = i;
+                    }
+                    "vspace" | "hspace" | "itemsep" | "label" | "ref" | "eqref" | "cite"
+                    | "color" | "pagecolor" | "pagestyle" | "thispagestyle" | "pagenumbering"
+                    | "input" | "include" | "usepackage" | "documentclass" | "geometry"
+                    | "hypersetup" | "url" => {
+                        i = skip_command_args(src, i, 1).min(end);
+                        run_start = i;
+                    }
+                    "setlength" | "addtolength" | "fontsize" => {
+                        i = skip_command_args(src, i, 2).min(end);
+                        run_start = i;
+                    }
+                    "definecolor" => {
+                        i = skip_command_args(src, i, 3).min(end);
+                        run_start = i;
+                    }
+                    "newcommand" | "renewcommand" | "providecommand" | "newenvironment"
+                    | "renewenvironment" => {
+                        let j = skip_command_args(src, i, 1);
+                        let j = skip_opt_bracket(src, j);
+                        i = skip_command_args(src, j, 2).min(end);
+                        run_start = i;
+                    }
+                    "bf" | "it" | "em" | "rm" | "sf" | "tt" | "sl" | "sc" | "bfseries"
+                    | "itshape" | "scshape" | "mdseries" | "upshape" | "rmfamily" | "sffamily"
+                    | "ttfamily" | "normalfont" | "tiny" | "scriptsize" | "footnotesize"
+                    | "small" | "normalsize" | "large" | "Large" | "LARGE" | "huge" | "Huge"
+                    | "raggedright" | "raggedleft" | "centering" | "hfill" | "vfill"
+                    | "noindent" | "smallskip" | "medskip" | "bigskip" | "par" | "newline"
+                    | "linebreak" | "pagebreak" | "newpage" | "clearpage" | "quad" | "qquad"
+                    | "enspace" | "strut" | "hrule" | "hline" | "toprule" | "midrule"
+                    | "bottomrule" | "selectfont" | "printname" | "maketitle" | "tableofcontents" => {
+                        run_start = i;
+                    }
+                    _ => {
+                        // Generic text command / user macro (e.g. `\textbf{...}`, `\section*{...}`, `\internship{a}{b}{c}`)
+                        if bytes.get(i) == Some(&b'*') {
+                            i += 1;
+                        }
+                        i = skip_opt_bracket(src, i);
+                        let mut scanned_arg = false;
+                        while i < end {
+                            let j = skip_ws(src, i);
+                            if let Some((gs, ge)) = find_brace_group(src, j) {
+                                scan_tex_range(src, gs, ge, file, out, images);
+                                i = (ge + 1).min(end);
+                                scanned_arg = true;
+                            } else {
+                                break;
+                            }
+                        }
+                        if !scanned_arg {
+                            i = i.min(end);
+                        }
+                        run_start = i;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    flush_text_run(src, run_start, end, file, out);
+}
+
+fn merge_line_rect(rects: &mut Vec<Rect>, next: Rect) {
+    if let Some(prev) = rects.iter_mut().find(|r| {
+        (r.y - next.y).abs() < 3.0
+            && (r.h - next.h).abs() < 4.0
+            && next.x <= r.x + r.w + 18.0
+            && r.x <= next.x + next.w + 18.0
+    }) {
+        let x0 = prev.x.min(next.x);
+        let y0 = prev.y.min(next.y);
+        let x1 = (prev.x + prev.w).max(next.x + next.w);
+        let y1 = (prev.y + prev.h).max(next.y + next.h);
+        prev.x = x0;
+        prev.y = y0;
+        prev.w = x1 - x0;
+        prev.h = y1 - y0;
+    } else {
+        rects.push(next);
+    }
+}
+
+struct PageIndex<'a> {
+    hay: String,
+    hay_lower: String,
+    /// (byte_start, byte_end, word_idx) inside `hay`
+    spans: Vec<(usize, usize, usize)>,
+    words: &'a [BboxWord],
+}
+
+impl<'a> PageIndex<'a> {
+    fn build(words: &'a [BboxWord]) -> Self {
+        let mut hay = String::new();
+        let mut spans = Vec::with_capacity(words.len());
+        for (idx, w) in words.iter().enumerate() {
+            let s = hay.len();
+            hay.push_str(&w.norm);
+            let e = hay.len();
+            spans.push((s, e, idx));
+        }
+        let hay_lower = hay.to_lowercase();
+        Self {
+            hay,
+            hay_lower,
+            spans,
+            words,
+        }
+    }
+
+    fn find_rects(&self, needle: &str, start_word: usize) -> Option<(usize, Vec<Rect>)> {
+        let start_byte = self
+            .spans
+            .get(start_word)
+            .map(|x| x.0)
+            .unwrap_or(self.hay.len());
+        if start_byte >= self.hay.len() {
+            return None;
+        }
+        let needle_lower = needle.to_lowercase();
+        let short = needle.chars().count() < 3;
+        let find_in = |text: &str, pat: &str| -> Option<(usize, usize)> {
+            let mut from = start_byte;
+            while let Some(rel) = text.get(from..)?.find(pat) {
+                let s = from + rel;
+                let e = s + pat.len();
+                if !short
+                    || (self.spans.iter().any(|x| x.0 == s) && self.spans.iter().any(|x| x.1 == e))
+                {
+                    return Some((s, e));
+                }
+                let step = text[s..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                from = s + step;
+            }
+            None
+        };
+        let (ms, me) = find_in(&self.hay, needle).or_else(|| find_in(&self.hay_lower, &needle_lower))?;
+        let mut rects = Vec::new();
+        let mut last_word = start_word;
+        for &(ws, we, widx) in &self.spans {
+            if we > ms && ws < me {
+                merge_line_rect(&mut rects, self.words[widx].rect.clone());
+                last_word = widx;
+            }
+        }
+        if rects.is_empty() {
+            None
+        } else {
+            Some((last_word + 1, rects))
+        }
+    }
+
+    fn find_rects_dehyph(&self, needle: &str, start_word: usize) -> Option<(usize, Vec<Rect>)> {
+        let mut hay = String::new();
+        let mut spans = Vec::with_capacity(self.words.len());
+        for (idx, w) in self.words.iter().enumerate() {
+            let s = hay.len();
+            for c in w.norm.chars() {
+                if c != '-' {
+                    hay.push(c);
+                }
+            }
+            spans.push((s, hay.len(), idx));
+        }
+        let pat: String = needle.chars().filter(|&c| c != '-').collect();
+        if pat.is_empty() {
+            return None;
+        }
+        let start_byte = spans.get(start_word).map(|x| x.0).unwrap_or(hay.len());
+        let hay_lo = hay.to_lowercase();
+        let pat_lo = pat.to_lowercase();
+        let rel = hay.get(start_byte..)?.find(&pat).or_else(|| hay_lo.get(start_byte..)?.find(&pat_lo))?;
+        let ms = start_byte + rel;
+        let me = ms + pat.len();
+        let mut rects = Vec::new();
+        let mut last_word = start_word;
+        for &(ws, we, widx) in &spans {
+            if we > ms && ws < me {
+                merge_line_rect(&mut rects, self.words[widx].rect.clone());
+                last_word = widx;
+            }
+        }
+        if rects.is_empty() {
+            None
+        } else {
+            Some((last_word + 1, rects))
+        }
+    }
+}
+
+fn match_entries_to_regions(pages: &[BboxPage], entries: &[TexEntry]) -> Vec<Vec<EditRegion>> {
+    let indices: Vec<PageIndex<'_>> = pages.iter().map(|p| PageIndex::build(&p.words)).collect();
+    let mut out: Vec<BTreeMap<(usize, usize), EditRegion>> =
+        (0..pages.len()).map(|_| BTreeMap::new()).collect();
+    let mut cur_page = 0usize;
+    let mut cur_word = 0usize;
+
+    // shortcut: monotone word-cursor matching instead of SyncTeX subprocesses;
+    // upgrade to parsing `.synctex.gz` if multi-column/float docs misplace duplicate short words.
+    for e in entries {
+        let needle = fold_match(&e.text);
+        if needle.is_empty() {
+            continue;
+        }
+        let try_search = |dehyph: bool, from_cur: bool| -> Option<(usize, usize, Vec<Rect>)> {
+            let start_p = if from_cur { cur_page } else { 0 };
+            for (pidx, pi) in indices.iter().enumerate().skip(start_p) {
+                let sw = if from_cur && pidx == cur_page { cur_word } else { 0 };
+                let hit = if dehyph {
+                    pi.find_rects_dehyph(&needle, sw)
+                } else {
+                    pi.find_rects(&needle, sw)
+                };
+                if let Some((next_w, rects)) = hit {
+                    return Some((pidx, next_w, rects));
+                }
+            }
+            None
+        };
+        let (used_forward, matched) = if let Some(m) = try_search(false, true) {
+            (true, Some(m))
+        } else if let Some(m) = try_search(true, true) {
+            (true, Some(m))
+        } else if let Some(m) = try_search(false, false) {
+            (false, Some(m))
+        } else {
+            (false, try_search(true, false))
+        };
+        if let Some((pidx, next_w, rects)) = matched {
+            if used_forward {
+                cur_page = pidx;
+                cur_word = next_w;
+            }
+            out[pidx]
+                .entry((e.start, e.end))
+                .or_insert_with(|| EditRegion {
+                    id: format!("l{pidx}_{}_{}", e.start, e.end),
+                    page: pidx,
+                    file: e.file.clone(),
+                    start: e.start,
+                    end: e.end,
+                    kind: SpanKind::MarkupText,
+                    raw: e.raw.clone(),
+                    text: e.text.clone(),
+                    rects,
+                    link: e.link.clone(),
+                    is_image: false,
+                });
+        }
+    }
+    out.into_iter().map(|m| m.into_values().collect()).collect()
 }
 
 fn escape_latex_text(text: &str) -> String {
@@ -647,5 +1330,256 @@ Hello
         let world = LatexWorld::new(file).unwrap();
         assert!(world.compile_pages(Some(r"\documentclass{article}\begin{document}\undefinedcommand")).is_err());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_unescapes_display_and_roundtrips_without_double_escape() {
+        let src = r#"\documentclass{article}
+\begin{document}
+SC\&A Legal achieved 92\% coverage
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("unesc", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let hit = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.raw.contains(r"SC\&A"))
+            .expect("expected escaped line region");
+        assert_eq!(hit.text, "SC&A Legal achieved 92% coverage");
+        let req = EditRequest {
+            file: hit.file.clone(),
+            start: hit.start,
+            end: hit.end,
+            kind: hit.kind,
+            expected_old: hit.raw.clone(),
+            new_text: "SC&A Legal achieved 95% coverage".into(),
+        };
+        let patched = apply_latex_edits(src, &[req]).unwrap();
+        assert!(patched.contains(r"SC\&A Legal achieved 95\% coverage"));
+        assert!(!patched.contains(r"\textbackslash"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_word_level_bbox_does_not_span_full_line() {
+        let src = r#"\documentclass{article}
+\begin{document}
+\textbf{Alpha} and \textbf{Beta} on the very same rendered output line here
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("wordbox", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let alpha = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.text == "Alpha")
+            .expect("expected Alpha region");
+        let beta = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.text == "Beta")
+            .expect("expected Beta region");
+        assert!(
+            alpha.rects[0].x + alpha.rects[0].w < beta.rects[0].x,
+            "Alpha {:?} must end before Beta {:?}",
+            alpha.rects[0],
+            beta.rects[0]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_groups_multiline_wrapped_paragraph_rects() {
+        let src = r#"\documentclass{article}
+\usepackage[paperwidth=6cm,paperheight=10cm,margin=0.5cm]{geometry}
+\begin{document}
+This is one single long sentence that definitely wraps across multiple lines inside the narrow page.
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("wrap", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let hit = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.text.contains("definitely wraps"))
+            .expect("expected wrapped paragraph region");
+        assert!(
+            hit.rects.len() >= 2,
+            "expected >=2 merged line rects, got {}",
+            hit.rects.len()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_extracts_preamble_name_address_and_distinct_href_rects() {
+        let src = r#"\documentclass{article}
+\usepackage{hyperref}
+\makeatletter
+\def\@name{}
+\newcommand{\name}[1]{\def\@name{#1}}
+\newcommand{\printname}{\centerline{\Large\bfseries \@name}}
+\makeatother
+\name{Ada Lovelace}
+\newcommand{\address}[1]{#1}
+\begin{document}
+\printname
+\centerline{\href{https://github.com/ada}{GitHub} \quad \href{https://linkedin.com/in/ada}{LinkedIn}}
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("preamble", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let regs = &pages[0].regions;
+        assert!(regs.iter().any(|r| r.text == "Ada Lovelace"), "missing preamble \\name");
+        let gh = regs.iter().find(|r| r.text == "GitHub").expect("missing GitHub link");
+        let li = regs.iter().find(|r| r.text == "LinkedIn").expect("missing LinkedIn link");
+        assert_eq!(gh.link.as_ref().unwrap().url, "https://github.com/ada");
+        assert_eq!(li.link.as_ref().unwrap().url, "https://linkedin.com/in/ada");
+        assert!(
+            gh.rects[0].x + gh.rects[0].w < li.rects[0].x,
+            "GitHub {:?} must not overlap LinkedIn {:?}",
+            gh.rects[0],
+            li.rects[0]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_extracts_rsection_and_custom_macro_args() {
+        let src = r#"\documentclass{article}
+\newenvironment{rSection}[1]{\section*{\MakeUppercase{#1}}}{}
+\newcommand{\internship}[3]{\textbf{#1} \\ \emph{#2} \hfill #3}
+\begin{document}
+\begin{rSection}{Education}
+\internship{CHARTER LAW}{Legal Intern}{Jul 2026 -- Aug 2026}
+\end{rSection}
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("macros", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let regs = &pages[0].regions;
+        assert!(regs.iter().any(|r| r.text == "Education"), "missing rSection title");
+        assert!(regs.iter().any(|r| r.text == "CHARTER LAW"), "missing macro arg 1");
+        assert!(regs.iter().any(|r| r.text == "Legal Intern"), "missing macro arg 2");
+        assert!(
+            regs.iter().any(|r| r.raw == "Jul 2026 -- Aug 2026"),
+            "missing macro arg 3"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_extracts_multiline_bullet_with_escaped_percent_and_inline_href() {
+        let src = r#"\documentclass{article}
+\usepackage[paperwidth=8cm,paperheight=12cm,margin=0.5cm]{geometry}
+\usepackage{hyperref}
+\begin{document}
+\begin{itemize}
+\item Built \textbf{HealthDekho} platform achieving 92\% automated line test coverage across all services and deployed reliably \href{https://example.com}{(Try it here)}
+\end{itemize}
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("bullet", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let regs = &pages[0].regions;
+        assert!(regs.iter().any(|r| r.text == "HealthDekho"), "missing bold project name");
+        let chunk = regs
+            .iter()
+            .find(|r| r.text.contains("92% automated"))
+            .expect("missing wrapped bullet text chunk");
+        assert!(
+            chunk.rects.len() >= 2,
+            "expected wrapped chunk >=2 rects, got {}",
+            chunk.rects.len()
+        );
+        let link = regs
+            .iter()
+            .find(|r| r.text == "(Try it here)")
+            .expect("missing inline href");
+        assert_eq!(link.link.as_ref().unwrap().url, "https://example.com");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_extracts_image_bbox_and_replaces_path() {
+        // Minimal valid 1x1 RGB PNG (69 bytes)
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+            0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0xC9, 0xFE, 0x92, 0xEF, 0x00, 0x00, 0x00,
+            0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let src = r#"\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\includegraphics[width=2cm]{my_logo.png}
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("img", src);
+        fs::write(dir.join("my_logo.png"), TINY_PNG).unwrap();
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let img = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.is_image)
+            .expect("expected image region");
+        assert_eq!(img.kind, SpanKind::StringLiteral);
+        assert_eq!(img.raw, "my_logo.png");
+        assert_eq!(img.text, "my_logo.png");
+        // 2cm ≈ 56.69pt
+        assert!(
+            (img.rects[0].w - 56.69).abs() < 2.0,
+            "expected width ~56.7pt, got {:?}",
+            img.rects[0]
+        );
+        let req = EditRequest {
+            file: img.file.clone(),
+            start: img.start,
+            end: img.end,
+            kind: img.kind,
+            expected_old: img.raw.clone(),
+            new_text: "new logo_v2.png".into(),
+        };
+        let patched = apply_latex_edits(src, &[req]).unwrap();
+        assert!(patched.contains(r"\includegraphics[width=2cm]{new logo_v2.png}"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_duplicate_tokens_match_in_source_order() {
+        let src = r#"\documentclass{article}
+\begin{document}
+\textbf{2026}
+
+\textbf{2026}
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("dups", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let hits: Vec<_> = pages[0].regions.iter().filter(|r| r.text == "2026").collect();
+        assert_eq!(hits.len(), 2, "expected 2 separate 2026 regions");
+        assert!(
+            hits[0].rects[0].y < hits[1].rects[0].y,
+            "first 2026 {:?} must appear above second {:?}",
+            hits[0].rects[0],
+            hits[1].rects[0]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fold_match_normalizes_unicode_hyphens_and_ligatures() {
+        assert_eq!(fold_match("front\u{2010}end \u{FB01}le\u{2011}name"), "front-endfile-name");
     }
 }

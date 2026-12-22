@@ -22,7 +22,7 @@ No cloud. No accounts. No Electron bloat. Just one Rust binary that opens in you
   - Unlocks `upper(title)` / `lower(title)` headings (e.g. `#r-section("PROJECTS")`)
   - Resolves detached macro string args (e.g. `#strong(org)` / `#emph(dates)`)
 - **Inline link editing** — update link text **and** URL atomically (`#link(...)` and `\href{...}{...}`)
-- **Image replacement (`.typ`)** — click any image to type a path or pick a new image (external files are copied beside your `.typ` automatically)
+- **Image replacement (`.typ` & `.tex`)** — click any image to type a path or pick a new image (external files are copied beside your document automatically)
 - **Safe by design** —
   - Automatic escaping of Typst & LaTeX special characters
   - Dry-run compilation in memory *before* writing disk (`-no-shell-escape` for LaTeX)
@@ -101,7 +101,7 @@ cargo build --offline
 
 ## Current Limits (MVP)
 
-- **LaTeX (`.tex`)** requires local `pdflatex` / `xelatex`, `pdftotext`, and `pdftocairo`; currently targets single-line `\href`, `\textbf` / `\textit` / `\emph`, simple `\item`, and plain text lines (image replacement is `.typ` only for now).
+- **LaTeX (`.tex`)** requires local `pdflatex` / `xelatex`, `pdftotext`, and `pdftocairo`; matches preamble `\name`/`\address`, headings, macros, `\href`, wrapped bullets/paragraphs, and raster `\includegraphics` images via word-level boxes + SVG transforms (multi-file `\input`/`\include` and vector PDF images are not supported yet).
 - **Typst (`.typ`)** locks computed expressions (loops, string concat, `\u{...}` escapes) and macro string arguments split across multiple runs/fallback fonts.
 - No drag-and-drop layout editing or adding/deleting bullet items yet.
 

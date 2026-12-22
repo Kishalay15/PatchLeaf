@@ -150,7 +150,7 @@ impl AppState {
             return Err("linked edit must target the same file".into());
         }
 
-        let (path, old, patched) = match backend {
+        let (path, old, patched, cached) = match backend {
             DocBackend::Typst(world) => {
                 let path = world.resolve_path(&req.file)?;
                 if path.extension().and_then(|e| e.to_str()) != Some("typ") {
@@ -169,7 +169,7 @@ impl AppState {
                     return Err(format!("edit broke compilation:\n{}", errs.join("\n")));
                 }
                 world.clear_override(&path);
-                (path, old, patched)
+                (path, old, patched, None)
             }
             DocBackend::Latex(world) => {
                 let path = world.resolve_path(&req.file)?;
@@ -183,10 +183,10 @@ impl AppState {
                 } else {
                     apply_latex_edits(&old, &[req])?
                 };
-                world
+                let pages = world
                     .compile_pages(Some(&patched))
                     .map_err(|e| format!("edit broke compilation:\n{e}"))?;
-                (path, old, patched)
+                (path, old, patched, Some((world.main_rel().to_string(), pages)))
             }
         };
 
@@ -201,7 +201,15 @@ impl AppState {
         }
         write_atomic(&path, &patched)?;
         self.undo.push((path, old));
-        self.state()
+        if let Some((file, pages)) = cached {
+            Ok(StateResponse {
+                file: Some(file),
+                can_undo: !self.undo.is_empty(),
+                pages,
+            })
+        } else {
+            self.state()
+        }
     }
 
     pub fn root_dir(&self) -> Option<&Path> {
