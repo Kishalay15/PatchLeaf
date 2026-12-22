@@ -1,37 +1,111 @@
 # Patchleaf
 
-Minimal local visual click-to-edit editor for `.typ` (Typst 0.15.1) and `.tex` (LaTeX via local `pdflatex` / `xelatex`) files.
+**Click the page. Patch the source. Keep the perfection.**
 
-## Run
+Patchleaf is a tiny, local-first visual editor for **Typst (`.typ`)** and **LaTeX (`.tex`)** documents — built for friends, students, and teammates who don't want to touch markup just to fix a typo, swap a logo, or update a link.
 
-**No-code (double-click / launcher):**
+No cloud. No accounts. No Electron bloat. Just one Rust binary that opens in your browser and safely patches your real source file.
+
+---
+
+## Features
+
+- **Click-to-edit preview** — render exact SVG pages and click any text directly on the sheet
+- **Dual engine** — native **Typst 0.15.1** compiler embedded directly + local **LaTeX** (`pdflatex` / `xelatex`)
+- **Zero-CLI launch** — double-click (or launch from your app menu) and pick a `.typ` or `.tex` file with your OS file picker
+- **Macro-smart Typst editing** —
+  - Groups multi-line wrapped paragraphs into a single edit box
+  - Unlocks `upper(title)` / `lower(title)` headings (e.g. `#r-section("PROJECTS")`)
+  - Resolves detached macro string args (e.g. `#strong(org)` / `#emph(dates)`)
+- **Inline link editing** — update link text **and** URL atomically (`#link(...)` and `\href{...}{...}`)
+- **Image replacement (`.typ`)** — click any image to type a path or pick a new image (external files are copied beside your `.typ` automatically)
+- **Safe by design** —
+  - Automatic escaping of Typst & LaTeX special characters
+  - Dry-run compilation in memory *before* writing disk (`-no-shell-escape` for LaTeX)
+  - Atomic saves + automatic `.bak` backup on first edit + instant **Undo**
+  - Strict localhost `Host`, `Origin`, `Sec-Fetch-Site`, custom header (`X-Patchleaf`), CSP, and path-traversal guards
+- **One-click PDF export** — download the freshly compiled PDF anytime
+
+---
+
+## Quick Start
+
+### 1. Build
 
 ```bash
-./target/debug/patchleaf
+cargo build --release
 ```
 
-Opens your browser automatically — click **Open .typ / .tex File…** to pick a file using the native OS file picker.
-
-**With a file path:**
+### 2. Run (No CLI Arguments Needed)
 
 ```bash
-cargo run -- path/to/file.typ --port 7878 --no-open
-cargo run -- path/to/file.tex --port 7878 --no-open
+./target/release/patchleaf
 ```
 
-## What It Does
+Your browser opens automatically. Click **Open `.typ` / `.tex` File…** and start editing.
 
-- Renders each page as exact SVG with clickable hit-boxes (Typst `Span`s for `.typ`; `pdftotext -bbox-layout` + `pdftocairo -svg` for `.tex`)
-- Edits inline link labels **and** URLs atomically in the same popover (`#link(...)` and `\href{...}{...}`)
-- Groups wrapped multi-line spans into a single editable region (`.typ`)
-- Maps unique macro string arguments (e.g. `upper(title)` in `#r-section("PROJECTS")`) back to their literal `"..."` byte range
-- Escapes Typst and LaTeX special characters automatically
-- Dry-run compiles every edit (with `-no-shell-escape` for LaTeX) before writing disk atomically + `.bak` backup
-- Includes **Undo** and **Download PDF**
+### 3. Optional CLI Flags
 
-## MVP Limits
+```bash
+./target/release/patchleaf path/to/resume.typ --port 7878 --no-open
+./target/release/patchleaf path/to/cv.tex --port 7878 --no-open
+```
 
-- LaTeX support requires local `pdflatex`/`xelatex`, `pdftotext`, and `pdftocairo` installed; best for literal text, `\textbf`/`\textit`/`\emph`, `\item`, and `\href`
-- Computed Typst text (loops, string concat) and strings with `\u{...}` escapes are locked read-only
-- Macro string argument mapping works only for single-run unsplit literals
-- No drag-and-drop layout editing or adding/deleting bullets yet
+| Flag | Purpose |
+|---|---|
+| `<file>` | Open a `.typ` or `.tex` file immediately |
+| `--port <N>` | Bind a specific localhost port (default: random free port) |
+| `--no-open` | Do not auto-open the default browser |
+
+---
+
+## How It Works
+
+```text
+  .typ  ──▶  embedded Typst 0.15.1  ──▶  SVG + Span → byte ranges
+  .tex  ──▶  pdflatex / xelatex     ──▶  pdftocairo SVG + pdftotext boxes
+                                                  │
+                                         127.0.0.1 HTTP UI
+                                                  │
+                              Click → inline popover → validate & escape
+                                     → dry-run compile → atomic save + .bak
+```
+
+---
+
+## Project Layout
+
+```text
+src/
+├── main.rs    # HTTP server, security guards, atomic save, undo, native file picker
+├── world.rs   # Typst LocalWorld (system + embedded fonts, dry-run overrides)
+├── spans.rs   # Span extraction, macro/detached arg tracing, image & link targets
+├── latex.rs   # LaTeX temp build, SVG/bbox extraction, safe escaping
+└── ui.html    # Single-file embedded preview UI (zero npm, zero bundler)
+```
+
+---
+
+## Development
+
+```bash
+cargo test --offline
+cargo build --offline
+```
+
+---
+
+## Current Limits (MVP)
+
+- **LaTeX (`.tex`)** requires local `pdflatex` / `xelatex`, `pdftotext`, and `pdftocairo`; currently targets single-line `\href`, `\textbf` / `\textit` / `\emph`, simple `\item`, and plain text lines (image replacement is `.typ` only for now).
+- **Typst (`.typ`)** locks computed expressions (loops, string concat, `\u{...}` escapes) and macro string arguments split across multiple runs/fallback fonts.
+- No drag-and-drop layout editing or adding/deleting bullet items yet.
+
+---
+
+## Security Notes
+
+- Binds strictly to `127.0.0.1` — nothing leaves your machine.
+- Renders SVGs inside `<img src="blob:...">` under a strict CSP header (no inline SVG script execution).
+- Restricts edits to `.typ` / `.tex` files inside the opened document's directory and verifies syntax node kinds before splicing.
+- Always runs LaTeX with `-no-shell-escape`.
