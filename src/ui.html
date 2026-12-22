@@ -6,117 +6,431 @@
   <title>Patchleaf</title>
   <style>
     :root {
-      --bg: #e9ecef;
-      --bar: #1e293b;
-      --bar-fg: #f8fafc;
-      --accent: #2563eb;
-      --accent-soft: rgba(37, 99, 235, 0.14);
-      --accent-ring: rgba(37, 99, 235, 0.55);
-      --locked-soft: rgba(100, 116, 139, 0.14);
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --surface-hover: #f1f5f9;
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-faint: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #dbeafe;
+      --primary-ink: #1e40af;
+      --hit-bg: rgba(37, 99, 235, 0.12);
+      --hit-ring: rgba(37, 99, 235, 0.7);
+      --locked-bg: rgba(100, 116, 139, 0.12);
+      --locked-ring: rgba(100, 116, 139, 0.6);
+      --ok-bg: #f0fdf4;
+      --ok-fg: #166534;
+      --ok-border: #86efac;
+      --warn-bg: #fffbeb;
+      --warn-fg: #92400e;
+      --warn-border: #fcd34d;
       --err-bg: #fef2f2;
       --err-fg: #991b1b;
       --err-border: #fca5a5;
+      --paper-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.06);
+      --float-shadow: 0 10px 30px -5px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+    }
+    html.dark {
+      --bg: #0f1117;
+      --surface: #161922;
+      --surface-subtle: #1e222e;
+      --surface-hover: #252a38;
+      --border: #2d3343;
+      --border-soft: #252a38;
+      --ink: #f1f5f9;
+      --ink-muted: #94a3b8;
+      --ink-faint: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #3b82f6;
+      --primary-soft: #1e3a8a;
+      --primary-ink: #dbeafe;
+      --ok-bg: #052e16;
+      --ok-fg: #86efac;
+      --ok-border: #166534;
+      --warn-bg: #451a03;
+      --warn-fg: #fde68a;
+      --warn-border: #92400e;
+      --err-bg: #450a0a;
+      --err-fg: #fca5a5;
+      --err-border: #991b1b;
+      --paper-shadow: 0 2px 8px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.45);
+      --float-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
       background: var(--bg);
-      color: #0f172a;
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
     }
+    code, .mono {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    svg.ico {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Toolbar */
     header {
       position: sticky;
       top: 0;
-      z-index: 20;
+      z-index: 30;
+      height: 52px;
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 10px 16px;
-      background: var(--bar);
-      color: var(--bar-fg);
-      box-shadow: 0 2px 8px rgba(0,0,0,0.18);
-      flex-wrap: wrap;
+      padding: 0 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border-soft);
     }
-    .brand { font-weight: 700; letter-spacing: -0.01em; }
-    .file {
-      font-family: ui-monospace, monospace;
-      font-size: 13px;
-      background: rgba(255,255,255,0.12);
-      padding: 3px 8px;
-      border-radius: 5px;
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: -0.015em;
     }
-    .spacer { flex: 1; }
-    .hint { font-size: 12px; opacity: 0.78; margin-right: 4px; }
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--primary);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .brand-mark svg.ico { width: 15px; height: 15px; }
+    .divider {
+      width: 1px;
+      height: 20px;
+      background: var(--border-soft);
+      margin: 0 2px;
+    }
+    .file-pill {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12px;
+      color: var(--ink-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-soft);
+      padding: 3px 9px;
+      border-radius: 9999px;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .file-pill.error {
+      color: var(--err-fg);
+      background: var(--err-bg);
+      border-color: var(--err-border);
+    }
+    .file-pill.hidden { display: none; }
+    .status {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding: 0 8px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      background: #16a34a;
+      flex-shrink: 0;
+    }
+    .dot.editing { background: var(--primary); }
+    .toolbar-right { display: flex; align-items: center; gap: 8px; }
+
     button, a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
       font: inherit;
       font-size: 13px;
-      padding: 6px 11px;
-      border: 1px solid rgba(255,255,255,0.22);
-      border-radius: 6px;
-      background: rgba(255,255,255,0.1);
-      color: var(--bar-fg);
+      font-weight: 500;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
       cursor: pointer;
       text-decoration: none;
+      transition: background 100ms ease, border-color 100ms ease, opacity 100ms ease;
     }
-    button:hover:not(:disabled), a.btn:hover { background: rgba(255,255,255,0.2); }
-    button:disabled { opacity: 0.4; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); border-color: var(--accent); }
-    .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
-    a.btn.disabled { opacity: 0.4; pointer-events: none; }
-    #zoom-label { font-size: 13px; min-width: 44px; text-align: center; }
-
-    #empty-state {
-      max-width: 460px;
-      margin: 12vh auto 0;
-      background: #fff;
-      border-radius: 14px;
-      padding: 36px 32px;
-      text-align: center;
-      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
-    }
-    #empty-state h2 { margin: 0 0 8px; font-size: 20px; }
-    #empty-state p { margin: 0 0 20px; color: #475569; font-size: 14px; line-height: 1.5; }
-    #empty-state button {
-      font-size: 15px;
-      padding: 10px 20px;
+    button:hover:not(:disabled), a.btn:hover:not(.disabled) { background: var(--surface-hover); }
+    button:disabled, a.btn.disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
       color: #fff;
-      background: var(--accent);
-      border-color: var(--accent);
+    }
+    .btn-primary:hover:not(:disabled), a.btn-primary:hover:not(.disabled) {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+    .btn-icon {
+      width: 32px;
+      padding: 0;
+      color: var(--ink-muted);
+    }
+    .zoom-group {
+      display: inline-flex;
+      align-items: center;
+      height: 32px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .zoom-group.hidden { display: none; }
+    .zoom-group button {
+      border: 0;
+      border-radius: 0;
+      width: 28px;
+      height: 30px;
+      padding: 0;
+      background: transparent;
+      color: var(--ink-muted);
+    }
+    #zoom-label {
+      font-size: 12px;
+      font-weight: 500;
+      min-width: 44px;
+      text-align: center;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
     }
 
-    #toast {
+    /* Toasts */
+    #toast-wrap {
       position: fixed;
-      top: 58px;
+      top: 66px;
       right: 16px;
-      z-index: 50;
-      max-width: 440px;
-      padding: 10px 14px;
-      border-radius: 8px;
-      border: 1px solid var(--err-border);
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      max-width: 400px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      box-shadow: var(--float-shadow);
+      font-size: 13px;
+      line-height: 1.4;
+      animation: toast-in 180ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    .toast.ok {
+      border-radius: 9999px;
+      padding: 7px 12px 7px 10px;
+      background: var(--ok-bg);
+      color: var(--ok-fg);
+      border-color: var(--ok-border);
+      align-items: center;
+      font-weight: 500;
+    }
+    .toast.warn {
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--warn-border);
+    }
+    .toast.err {
       background: var(--err-bg);
       color: var(--err-fg);
-      font-size: 13px;
-      white-space: pre-wrap;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.16);
-      display: none;
+      border-color: var(--err-border);
     }
-    #toast.ok {
-      background: #f0fdf4;
-      color: #166534;
-      border-color: #86efac;
+    .toast-body { flex: 1; white-space: pre-wrap; word-break: break-word; }
+    .toast-title { font-weight: 600; margin-bottom: 2px; }
+    .toast-close {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      opacity: 0.7;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .toast-close:hover { opacity: 1; background: rgba(0, 0, 0, 0.06); }
+    @keyframes toast-in {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: translateY(0); }
     }
 
+    /* Main canvas */
     main {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 24px;
-      padding: 24px 16px 80px;
+      gap: 32px;
+      padding: 40px 24px 96px;
     }
+
+    /* Empty & Error cards */
+    .state-card {
+      width: min(500px, calc(100vw - 32px));
+      margin-top: 8vh;
+      background: var(--surface);
+      border: 1px solid var(--border-soft);
+      border-radius: 12px;
+      padding: 36px 32px 26px;
+      text-align: center;
+      box-shadow: var(--paper-shadow);
+    }
+    .state-icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 18px;
+      border-radius: 12px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .state-icon svg.ico { width: 22px; height: 22px; }
+    .state-card h1 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+    }
+    .state-card p {
+      margin: 0 0 22px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+    }
+    .cta-lg {
+      height: 40px;
+      padding: 0 20px;
+      font-size: 14px;
+    }
+    .supported {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ink-faint);
+    }
+    .ext-badge {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11.5px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border-soft);
+      background: var(--surface-subtle);
+      color: var(--ink-muted);
+    }
+    .privacy-note {
+      margin-top: 22px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      text-align: left;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--ink-muted);
+    }
+    .privacy-note svg.ico { margin-top: 2px; color: var(--ink-faint); }
+
+    /* Error state card */
+    .error-card {
+      width: min(560px, calc(100vw - 32px));
+      text-align: left;
+      padding: 28px;
+    }
+    .err-head { display: flex; align-items: flex-start; gap: 14px; }
+    .err-badge {
+      width: 38px;
+      height: 38px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      background: var(--err-bg);
+      color: var(--err-fg);
+      border: 1px solid var(--err-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .err-head h1 { font-size: 18px; margin: 0 0 4px; }
+    .err-head p { margin: 0; font-size: 13px; }
+    .log-box {
+      margin: 18px 0;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--err-border);
+      background: var(--err-bg);
+      color: var(--err-fg);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow: auto;
+    }
+    .log-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      opacity: 0.85;
+      margin-bottom: 5px;
+      font-family: Inter, system-ui, sans-serif;
+    }
+    .err-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-soft);
+    }
+
+    /* Paper sheets — always pure white so preview matches PDF */
     .page {
       position: relative;
-      background: #fff;
-      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.14);
+      background: #ffffff;
+      box-shadow: var(--paper-shadow);
       line-height: 0;
     }
     .page img {
@@ -132,146 +446,285 @@
     }
     .hit {
       position: absolute;
-      border-radius: 2px;
+      border-radius: 3px;
       cursor: text;
-      transition: background 80ms ease;
+      transition: background 100ms ease-out, outline-color 100ms ease-out;
     }
     .hit.locked { cursor: not-allowed; }
     .hit.image { cursor: pointer; }
     .hit.hover {
-      background: var(--accent-soft);
-      outline: 1px solid var(--accent-ring);
+      background: var(--hit-bg);
+      outline: 1.5px solid var(--hit-ring);
+    }
+    .hit.selected {
+      background: var(--hit-bg);
+      outline: 2px solid var(--primary);
     }
     .hit.locked.hover {
-      background: var(--locked-soft);
-      outline: 1px dashed rgba(100, 116, 139, 0.65);
+      background: var(--locked-bg);
+      outline: 1px dashed var(--locked-ring);
     }
 
+    /* Inline edit popover */
     #popover {
       position: fixed;
-      z-index: 40;
-      width: min(460px, calc(100vw - 24px));
-      background: #fff;
-      border: 1px solid #cbd5e1;
+      z-index: 45;
+      width: min(440px, calc(100vw - 24px));
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 12px;
-      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.24);
+      padding: 14px;
+      box-shadow: var(--float-shadow);
       display: none;
+      animation: pop-in 150ms cubic-bezier(0.2, 0, 0, 1);
+    }
+    @keyframes pop-in {
+      from { opacity: 0; transform: translateY(4px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
     .pop-meta {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 11px;
-      color: #475569;
-      margin-bottom: 6px;
-      font-family: ui-monospace, monospace;
+      gap: 8px;
+      margin-bottom: 10px;
     }
-    #pop-input {
-      width: 100%;
-      min-height: 76px;
-      padding: 8px;
-      font: inherit;
-      font-size: 14px;
-      line-height: 1.4;
-      border: 1px solid #94a3b8;
-      border-radius: 6px;
-      resize: vertical;
+    .kind-badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 5px;
+      background: var(--primary-soft);
+      color: var(--primary-ink);
     }
-    #pop-input:focus, #pop-url:focus {
-      outline: 2px solid var(--accent-soft);
-      border-color: var(--accent);
+    #pop-loc {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11.5px;
+      color: var(--ink-faint);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    #pop-url-wrap {
-      display: none;
-      margin-top: 8px;
-    }
-    #pop-url-wrap label {
+    .field-label {
       display: block;
-      font-size: 11px;
-      color: #475569;
-      margin-bottom: 4px;
-      font-family: ui-monospace, monospace;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      margin-bottom: 5px;
+    }
+    #pop-input, #pop-url, #pop-img-path {
+      width: 100%;
+      padding: 8px 10px;
+      font: inherit;
+      font-size: 13.5px;
+      line-height: 1.45;
+      color: var(--ink);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+    }
+    #pop-input { min-height: 76px; resize: vertical; }
+    #pop-img-path {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12.5px;
+    }
+    #pop-input:focus, #pop-url:focus, #pop-img-path:focus {
+      outline: 2px solid var(--hit-bg);
+      border-color: var(--primary);
+      background: var(--surface);
+    }
+    .url-input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .url-input-wrap svg.ico {
+      position: absolute;
+      left: 9px;
+      color: var(--ink-faint);
+      pointer-events: none;
     }
     #pop-url {
-      width: 100%;
-      padding: 7px 8px;
-      font-family: ui-monospace, monospace;
-      font-size: 13px;
-      border: 1px solid #94a3b8;
-      border-radius: 6px;
+      padding-left: 30px;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12.5px;
     }
-    .pop-actions {
+    #pop-url-wrap, #pop-img-wrap { display: none; margin-top: 10px; }
+    #pop-pick-img { width: 100%; margin-top: 8px; background: var(--surface-subtle); }
+    .pop-footer {
       display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-      margin-top: 8px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 12px;
     }
-    .pop-actions button {
-      color: #0f172a;
-      background: #f1f5f9;
-      border-color: #cbd5e1;
+    .pop-hint {
+      font-size: 11.5px;
+      color: var(--ink-faint);
+      line-height: 1.35;
     }
-    .pop-actions button.save {
-      color: #fff;
-      background: var(--accent);
-      border-color: var(--accent);
+    .pop-actions { display: flex; gap: 7px; flex-shrink: 0; }
+
+    @media (max-width: 780px) {
+      .status { display: none; }
+      .file-pill { max-width: 120px; }
     }
-    .pop-actions button.save:disabled { opacity: 0.55; }
   </style>
 </head>
 <body>
   <header>
-    <span class="brand">Patchleaf</span>
-    <span class="file" id="file-label">No file open</span>
-    <button id="open-btn">Open File…</button>
-    <span class="spacer"></span>
-    <span class="hint">Click text to edit · Ctrl+Enter to save</span>
-    <button id="zoom-out" title="Zoom out">−</button>
-    <span id="zoom-label">135%</span>
-    <button id="zoom-in" title="Zoom in">+</button>
-    <button id="undo-btn" disabled>Undo</button>
-    <a class="btn btn-primary disabled" id="pdf-btn" href="/api/pdf">Download PDF</a>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="11" x2="11" y2="11"/></svg>
+      </span>
+      <span>Patchleaf</span>
+    </div>
+    <span class="divider"></span>
+    <span class="file-pill hidden" id="file-label"></span>
+    <button id="open-btn" type="button">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      <span>Open File…</span>
+    </button>
+
+    <div class="status" id="status-bar">
+      <span class="dot" id="status-dot" style="display:none;"></span>
+      <span id="status-text"></span>
+    </div>
+
+    <div class="toolbar-right">
+      <div class="zoom-group hidden" id="zoom-group">
+        <button id="zoom-out" type="button" title="Zoom out">−</button>
+        <span id="zoom-label">135%</span>
+        <button id="zoom-in" type="button" title="Zoom in">+</button>
+      </div>
+      <button id="theme-btn" class="btn-icon" type="button" title="Toggle light/dark mode" aria-label="Toggle theme"></button>
+      <button id="undo-btn" type="button" disabled>
+        <svg class="ico" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+        <span>Undo</span>
+      </button>
+      <a class="btn btn-primary disabled" id="pdf-btn" href="/api/pdf">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Download PDF</span>
+      </a>
+    </div>
   </header>
 
-  <div id="toast"></div>
+  <div id="toast-wrap"></div>
   <main id="pages"></main>
 
   <div id="popover">
     <div class="pop-meta">
-      <span id="pop-kind"></span>
+      <span class="kind-badge" id="pop-kind">Text</span>
       <span id="pop-loc"></span>
     </div>
-    <textarea id="pop-input"></textarea>
-    <div id="pop-img-wrap" style="display:none; margin-top:8px;">
-      <button id="pop-pick-img" type="button" style="color:#0f172a; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:6px; padding:6px 10px; font-size:13px; cursor:pointer;">Choose Image…</button>
+
+    <div id="pop-text-wrap">
+      <label class="field-label" id="pop-text-label" for="pop-input">Text</label>
+      <textarea id="pop-input"></textarea>
     </div>
+
     <div id="pop-url-wrap">
-      <label for="pop-url">Link URL</label>
-      <input id="pop-url" type="text" placeholder="https://..." />
+      <label class="field-label" for="pop-url">Link URL</label>
+      <div class="url-input-wrap">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <input id="pop-url" type="text" placeholder="https://..." />
+      </div>
     </div>
-    <div class="pop-actions">
-      <button id="pop-cancel" type="button">Cancel (Esc)</button>
-      <button id="pop-save" class="save" type="button">Save &amp; Recompile</button>
+
+    <div id="pop-img-wrap">
+      <label class="field-label" for="pop-img-path">Image file path</label>
+      <input id="pop-img-path" type="text" />
+      <button id="pop-pick-img" type="button">
+        <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        <span>Choose Image…</span>
+      </button>
+    </div>
+
+    <div class="pop-footer">
+      <span class="pop-hint" id="pop-hint">Ctrl+Enter to save · Esc to cancel</span>
+      <div class="pop-actions">
+        <button id="pop-cancel" type="button">Cancel</button>
+        <button id="pop-save" class="btn-primary" type="button">Save &amp; Recompile</button>
+      </div>
     </div>
   </div>
 
   <script>
+    const ICON_MOON = '<svg class="ico" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+    const ICON_SUN = '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+    const ICON_CHECK = '<svg class="ico" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>';
+    const ICON_LOCK = '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+    const ICON_ALERT = '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+    const ICON_CLOSE = '<svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    const ICON_DOC_EDIT = '<svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18l4-4-2-2-4 4v2h2z"/></svg>';
+    const ICON_FOLDER = '<svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+    const ICON_SHIELD = '<svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+    const ICON_RETRY = '<svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
+
     let state = null;
+    let loadError = null;
     let zoom = 1.35;
     let activeRegion = null;
-    let toastTimer = null;
     let blobUrls = [];
 
     const $ = (id) => document.getElementById(id);
 
-    function showToast(msg, ok = false) {
-      const el = $('toast');
-      el.textContent = msg;
-      el.className = ok ? 'ok' : '';
-      el.style.display = 'block';
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { el.style.display = 'none'; }, ok ? 1800 : 6000);
+    function applyTheme(dark) {
+      document.documentElement.classList.toggle('dark', dark);
+      $('theme-btn').innerHTML = dark ? ICON_SUN : ICON_MOON;
+      localStorage.setItem('patchleaf-theme', dark ? 'dark' : 'light');
+    }
+    applyTheme(localStorage.getItem('patchleaf-theme') === 'dark');
+
+    function showToast(msg, kind = 'err', title = '') {
+      const wrap = $('toast-wrap');
+      const el = document.createElement('div');
+      el.className = `toast ${kind}`;
+      const icon = kind === 'ok' ? ICON_CHECK : (kind === 'warn' ? ICON_LOCK : ICON_ALERT);
+      const body = document.createElement('div');
+      body.className = 'toast-body';
+      if (title) {
+        const t = document.createElement('div');
+        t.className = 'toast-title';
+        t.textContent = title;
+        body.appendChild(t);
+      }
+      const m = document.createElement('div');
+      m.textContent = msg;
+      body.appendChild(m);
+
+      const close = document.createElement('button');
+      close.className = 'toast-close';
+      close.type = 'button';
+      close.innerHTML = ICON_CLOSE;
+      close.addEventListener('click', () => el.remove());
+
+      el.innerHTML = icon;
+      el.appendChild(body);
+      el.appendChild(close);
+      wrap.appendChild(el);
+      if (kind === 'ok') setTimeout(() => el.remove(), 2200);
+      else if (kind === 'warn') setTimeout(() => el.remove(), 4500);
+    }
+
+    function updateStatus(editing = false) {
+      const dot = $('status-dot');
+      const txt = $('status-text');
+      if (editing) {
+        dot.style.display = 'inline-block';
+        dot.className = 'dot editing';
+        txt.textContent = 'Editing inline · Press Esc to cancel';
+      } else if (loadError) {
+        dot.style.display = 'none';
+        txt.textContent = '';
+      } else if (state && state.file) {
+        dot.style.display = 'inline-block';
+        dot.className = 'dot';
+        txt.textContent = 'All changes saved · Click any text, link, or image to edit';
+      } else {
+        dot.style.display = 'none';
+        txt.textContent = '';
+      }
     }
 
     function setActiveHover(id, on) {
@@ -280,37 +733,128 @@
       });
     }
 
+    function setSelected(id) {
+      document.querySelectorAll('.hit.selected').forEach((el) => el.classList.remove('selected'));
+      if (id) {
+        document.querySelectorAll(`.hit[data-rid="${id}"]`).forEach((el) => el.classList.add('selected'));
+      }
+    }
+
     function render() {
-      if (!state) return;
-      $('file-label').textContent = state.file || 'No file open';
-      $('undo-btn').disabled = !state.can_undo;
-      $('pdf-btn').classList.toggle('disabled', !state.file);
-      $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
+      const filePill = $('file-label');
+      const zoomGroup = $('zoom-group');
+      const undoBtn = $('undo-btn');
+      const pdfBtn = $('pdf-btn');
+      const main = $('pages');
 
       blobUrls.forEach((u) => URL.revokeObjectURL(u));
       blobUrls = [];
-      const main = $('pages');
       main.innerHTML = '';
 
-      if (!state.file) {
+      if (loadError) {
+        filePill.classList.toggle('hidden', !loadError.file);
+        filePill.classList.add('error');
+        filePill.textContent = loadError.file || 'compile error';
+        zoomGroup.classList.add('hidden');
+        undoBtn.disabled = true;
+        pdfBtn.classList.add('disabled');
+        updateStatus(false);
+
         const card = document.createElement('div');
-        card.id = 'empty-state';
-        card.innerHTML = '<h2>Open a Typst or LaTeX document</h2><p>Pick a <code>.typ</code> or <code>.tex</code> file to preview and click any text or link directly to edit — no coding required.</p>';
-        const btn = document.createElement('button');
-        btn.textContent = 'Open .typ / .tex File…';
-        btn.addEventListener('click', openFile);
-        card.appendChild(btn);
+        card.className = 'state-card error-card';
+        const head = document.createElement('div');
+        head.className = 'err-head';
+        head.innerHTML = `<div class="err-badge">${ICON_ALERT}</div>`;
+        const ht = document.createElement('div');
+        const h1 = document.createElement('h1');
+        h1.textContent = loadError.file ? `Couldn’t compile ${loadError.file}` : 'Couldn’t compile document';
+        const p = document.createElement('p');
+        p.textContent = 'This file has a syntax or missing package error before opening. Your file was not changed.';
+        ht.appendChild(h1);
+        ht.appendChild(p);
+        head.appendChild(ht);
+
+        const log = document.createElement('div');
+        log.className = 'log-box';
+        const ll = document.createElement('div');
+        ll.className = 'log-label';
+        ll.textContent = 'Compiler output';
+        const lt = document.createElement('div');
+        lt.textContent = loadError.message;
+        log.appendChild(ll);
+        log.appendChild(lt);
+
+        const actions = document.createElement('div');
+        actions.className = 'err-actions';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.innerHTML = `${ICON_FOLDER}<span>Open Another File…</span>`;
+        openBtn.addEventListener('click', openFile);
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn-primary';
+        retryBtn.innerHTML = `${ICON_RETRY}<span>Retry</span>`;
+        retryBtn.addEventListener('click', loadState);
+        actions.appendChild(openBtn);
+        actions.appendChild(retryBtn);
+
+        card.appendChild(head);
+        card.appendChild(log);
+        card.appendChild(actions);
         main.appendChild(card);
         return;
       }
 
+      if (!state || !state.file) {
+        filePill.classList.add('hidden');
+        filePill.classList.remove('error');
+        zoomGroup.classList.add('hidden');
+        undoBtn.disabled = true;
+        pdfBtn.classList.add('disabled');
+        updateStatus(false);
+
+        const card = document.createElement('div');
+        card.className = 'state-card';
+        card.id = 'empty-state';
+        card.innerHTML = `
+          <div class="state-icon">${ICON_DOC_EDIT}</div>
+          <h1>Edit Typst &amp; LaTeX resumes without touching code</h1>
+          <p>Pick a <code>.typ</code> or <code>.tex</code> file, click any text, link, or image on the page to edit, and export PDF.</p>
+        `;
+        const cta = document.createElement('button');
+        cta.type = 'button';
+        cta.className = 'btn-primary cta-lg';
+        cta.innerHTML = `${ICON_FOLDER}<span>Open .typ / .tex File…</span>`;
+        cta.addEventListener('click', openFile);
+        card.appendChild(cta);
+
+        const sup = document.createElement('div');
+        sup.className = 'supported';
+        sup.innerHTML = 'Supported: <span class="ext-badge">.typ</span> · <span class="ext-badge">.tex</span>';
+        card.appendChild(sup);
+
+        const priv = document.createElement('div');
+        priv.className = 'privacy-note';
+        priv.innerHTML = `${ICON_SHIELD}<span>Local &amp; private — your files never leave your computer. A <code>.bak</code> backup is created automatically before the first edit.</span>`;
+        card.appendChild(priv);
+        main.appendChild(card);
+        return;
+      }
+
+      filePill.classList.remove('hidden', 'error');
+      filePill.textContent = state.file;
+      zoomGroup.classList.remove('hidden');
+      undoBtn.disabled = !state.can_undo;
+      pdfBtn.classList.remove('disabled');
+      $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
+      updateStatus(Boolean(activeRegion));
+
       for (const page of state.pages) {
-        const pxW = page.width * zoom;
-        const pxH = page.height * zoom;
         const card = document.createElement('div');
         card.className = 'page';
-        card.style.width = `${pxW}px`;
-        card.style.height = `${pxH}px`;
+        card.style.width = `${page.width * zoom}px`;
+        card.style.height = `${page.height * zoom}px`;
+
         const img = document.createElement('img');
         const url = URL.createObjectURL(new Blob([page.svg], { type: 'image/svg+xml' }));
         blobUrls.push(url);
@@ -334,13 +878,13 @@
             hit.style.height = `${Math.max(rect.h * zoom, 6)}px`;
             hit.title = locked
               ? `Computed/locked (${r.file}:${r.start}..${r.end})`
-              : (r.is_image ? `Click to replace image (${r.text})` : `Click to edit (${r.kind})`);
+              : (r.is_image ? `Click to replace image (${r.text})` : `Click to edit`);
             hit.addEventListener('mouseenter', () => setActiveHover(r.id, true));
             hit.addEventListener('mouseleave', () => setActiveHover(r.id, false));
             hit.addEventListener('click', (e) => {
               e.stopPropagation();
               if (locked) {
-                showToast('Computed text is locked — edit source directly for macros/expressions.');
+                showToast('Computed text is locked — edit source directly for macros/expressions.', 'warn');
                 return;
               }
               openEditor(r, hit);
@@ -355,54 +899,77 @@
 
     function openEditor(region, anchorEl) {
       activeRegion = region;
+      setSelected(region.id);
+      updateStatus(true);
+
       const pop = $('popover');
-      $('pop-kind').textContent = region.kind === 'StringLiteral' ? 'String literal' : 'Text';
-      $('pop-loc').textContent = `${region.file} [${region.start}..${region.end}]`;
+      const textWrap = $('pop-text-wrap');
+      const textLabel = $('pop-text-label');
       const input = $('pop-input');
-      input.value = region.text;
-      const imgWrap = $('pop-img-wrap');
       const urlWrap = $('pop-url-wrap');
       const urlInput = $('pop-url');
+      const imgWrap = $('pop-img-wrap');
+      const imgInput = $('pop-img-path');
+      const hint = $('pop-hint');
+
+      $('pop-loc').textContent = `${region.file} [${region.start}..${region.end}]`;
+
       if (region.is_image) {
-        imgWrap.style.display = 'block';
+        $('pop-kind').textContent = 'Image';
+        textWrap.style.display = 'none';
         urlWrap.style.display = 'none';
-        urlInput.value = '';
-        $('pop-kind').textContent = 'Image file path';
+        imgWrap.style.display = 'block';
+        imgInput.value = region.text;
+        hint.textContent = 'Enter to save · Esc to cancel';
       } else if (region.link) {
-        imgWrap.style.display = 'none';
+        $('pop-kind').textContent = 'Link';
+        textWrap.style.display = 'block';
+        textLabel.textContent = 'Display text';
+        input.value = region.text;
         urlWrap.style.display = 'block';
         urlInput.value = region.link.url;
-        $('pop-kind').textContent = 'Link text & URL';
-      } else {
         imgWrap.style.display = 'none';
+        hint.textContent = 'Saves text & URL together';
+      } else {
+        $('pop-kind').textContent = region.kind === 'StringLiteral' ? 'Macro String' : 'Text';
+        textWrap.style.display = 'block';
+        textLabel.textContent = 'Text';
+        input.value = region.text;
         urlWrap.style.display = 'none';
-        urlInput.value = '';
+        imgWrap.style.display = 'none';
+        hint.textContent = 'Ctrl+Enter to save · Esc to cancel';
       }
-      pop.style.display = 'block';
 
+      pop.style.display = 'block';
       const rect = anchorEl.getBoundingClientRect();
       const popW = pop.offsetWidth;
+      const popH = pop.offsetHeight;
       const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
-      const top = rect.bottom + 8 + pop.offsetHeight > window.innerHeight
-        ? Math.max(58, rect.top - pop.offsetHeight - 8)
-        : rect.bottom + 8;
+      const top = rect.bottom + 12 + popH > window.innerHeight
+        ? Math.max(64, rect.top - popH - 12)
+        : rect.bottom + 12;
       pop.style.left = `${left}px`;
       pop.style.top = `${top}px`;
-      input.focus();
-      input.select();
+
+      const focusTarget = region.is_image ? imgInput : input;
+      focusTarget.focus();
+      focusTarget.select();
     }
 
     function closeEditor() {
       activeRegion = null;
+      setSelected(null);
       $('popover').style.display = 'none';
+      updateStatus(false);
     }
 
     async function saveEdit() {
       if (!activeRegion) return;
       const btn = $('pop-save');
       btn.disabled = true;
+      btn.textContent = 'Saving…';
       try {
-        const newText = $('pop-input').value;
+        const newText = activeRegion.is_image ? $('pop-img-path').value : $('pop-input').value;
         const link = activeRegion.link;
         const body = {
           file: activeRegion.file,
@@ -432,29 +999,20 @@
         });
         const data = await res.json();
         if (!res.ok) {
-          showToast(data.error || 'Edit rejected');
+          showToast(`${data.error || 'Edit rejected'}\nYour file was not changed.`, 'err', 'Could not save edit');
           return;
         }
+        loadError = null;
         state = data;
         closeEditor();
         render();
-        showToast('Saved & recompiled', true);
+        showToast('Saved & recompiled', 'ok');
       } catch (err) {
-        showToast(`Network error: ${err}`);
+        showToast(`Network error: ${err}`, 'err', 'Could not save edit');
       } finally {
         btn.disabled = false;
+        btn.textContent = 'Save & Recompile';
       }
-    }
-
-    async function loadState() {
-      const res = await fetch('/api/state');
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || 'Failed to compile document');
-        return;
-      }
-      state = data;
-      render();
     }
 
     async function openFile() {
@@ -465,18 +1023,45 @@
         });
         const data = await res.json();
         if (!res.ok) {
-          showToast(data.error || 'Failed to open file');
+          loadError = { file: '', message: data.error || 'Failed to open file.' };
+          state = null;
+          closeEditor();
+          render();
           return;
         }
         if (data.cancelled) return;
-        closeEditor();
+        loadError = null;
         state = data;
+        closeEditor();
         render();
       } catch (err) {
-        showToast(`Network error: ${err}`);
+        showToast(`Network error: ${err}`, 'err', 'Could not open file');
       }
     }
 
+    async function loadState() {
+      try {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        if (!res.ok) {
+          loadError = { file: (state && state.file) || '', message: data.error || 'Failed to compile document.' };
+          state = null;
+          render();
+          return;
+        }
+        loadError = null;
+        state = data;
+        render();
+      } catch (err) {
+        loadError = { file: '', message: `Network error: ${err}` };
+        state = null;
+        render();
+      }
+    }
+
+    $('theme-btn').addEventListener('click', () => {
+      applyTheme(!document.documentElement.classList.contains('dark'));
+    });
     $('open-btn').addEventListener('click', openFile);
     $('pop-pick-img').addEventListener('click', async () => {
       try {
@@ -485,14 +1070,14 @@
           headers: { 'X-Patchleaf': '1' },
         });
         const data = await res.json();
-        if (!res.ok) { showToast(data.error || 'Failed to pick image'); return; }
-        if (!data.cancelled && data.path) $('pop-input').value = data.path;
+        if (!res.ok) { showToast(data.error || 'Failed to pick image', 'err', 'Image picker error'); return; }
+        if (!data.cancelled && data.path) $('pop-img-path').value = data.path;
       } catch (err) {
-        showToast(`Network error: ${err}`);
+        showToast(`Network error: ${err}`, 'err', 'Image picker error');
       }
     });
-    $('zoom-in').addEventListener('click', () => { zoom = Math.min(2.5, zoom + 0.15); render(); });
-    $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, zoom - 0.15); render(); });
+    $('zoom-in').addEventListener('click', () => { zoom = Math.min(2.5, +(zoom + 0.15).toFixed(2)); render(); });
+    $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); render(); });
     $('pop-cancel').addEventListener('click', closeEditor);
     $('pop-save').addEventListener('click', saveEdit);
     $('pop-input').addEventListener('keydown', (e) => {
@@ -503,21 +1088,31 @@
       if (e.key === 'Escape') closeEditor();
       if (e.key === 'Enter') saveEdit();
     });
+    $('pop-img-path').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeEditor();
+      if (e.key === 'Enter') saveEdit();
+    });
     document.addEventListener('click', (e) => {
       if ($('popover').style.display === 'block' && !$('popover').contains(e.target)) {
         closeEditor();
       }
     });
     $('undo-btn').addEventListener('click', async () => {
-      const res = await fetch('/api/undo', {
-        method: 'POST',
-        headers: { 'X-Patchleaf': '1' },
-      });
-      const data = await res.json();
-      if (!res.ok) { showToast(data.error || 'Undo failed'); return; }
-      state = data;
-      render();
-      showToast('Undone', true);
+      try {
+        const res = await fetch('/api/undo', {
+          method: 'POST',
+          headers: { 'X-Patchleaf': '1' },
+        });
+        const data = await res.json();
+        if (!res.ok) { showToast(data.error || 'Undo failed', 'err', 'Undo failed'); return; }
+        loadError = null;
+        state = data;
+        closeEditor();
+        render();
+        showToast('Undone', 'ok');
+      } catch (err) {
+        showToast(`Network error: ${err}`, 'err', 'Undo failed');
+      }
     });
 
     loadState();
