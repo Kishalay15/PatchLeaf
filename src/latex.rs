@@ -2,6 +2,7 @@ use crate::PagePayload;
 use crate::spans::{
     EditRegion, EditRequest, LinkTarget, Rect, RuleEdit, RuleMeta, SpanKind, parse_rule_spec,
 };
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -1654,6 +1655,200 @@ pub fn apply_latex_edits(src: &str, reqs: &[EditRequest]) -> Result<String, Stri
     Ok(out)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MissingDep {
+    pub label: String,
+    pub reason: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PkgMgr {
+    Apt,
+    Dnf,
+    Pacman,
+    Brew,
+    Winget,
+    Generic,
+}
+
+fn current_pkg_mgr() -> PkgMgr {
+    match std::env::consts::OS {
+        "macos" => PkgMgr::Brew,
+        "windows" => PkgMgr::Winget,
+        "linux" => {
+            let rel = fs::read_to_string("/etc/os-release").unwrap_or_default().to_lowercase();
+            if rel.contains("ubuntu") || rel.contains("debian") || rel.contains("mint") || rel.contains("pop") {
+                PkgMgr::Apt
+            } else if rel.contains("fedora") || rel.contains("rhel") || rel.contains("centos") {
+                PkgMgr::Dnf
+            } else if rel.contains("arch") || rel.contains("manjaro") || rel.contains("endeavour") {
+                PkgMgr::Pacman
+            } else {
+                PkgMgr::Generic
+            }
+        }
+        _ => PkgMgr::Generic,
+    }
+}
+
+fn is_safe_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn binary_install_cmd(bin: &str, mgr: PkgMgr) -> String {
+    match (bin, mgr) {
+        ("pdftotext" | "pdftocairo", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install poppler-utils".into(),
+        ("pdftotext" | "pdftocairo", PkgMgr::Dnf) => "sudo dnf install poppler-utils".into(),
+        ("pdftotext" | "pdftocairo", PkgMgr::Pacman) => "sudo pacman -S poppler".into(),
+        ("pdftotext" | "pdftocairo", PkgMgr::Brew) => "brew install poppler".into(),
+        ("pdftotext" | "pdftocairo", PkgMgr::Winget) => "winget install oschwartz10612.Poppler".into(),
+        ("xelatex", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install texlive-xetex".into(),
+        ("xelatex", PkgMgr::Dnf) => "sudo dnf install texlive-xetex".into(),
+        ("xelatex", PkgMgr::Pacman) => "sudo pacman -S texlive-xetex".into(),
+        ("pdflatex", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install texlive-latex-recommended".into(),
+        ("pdflatex", PkgMgr::Dnf) => "sudo dnf install texlive-scheme-medium".into(),
+        ("pdflatex", PkgMgr::Pacman) => "sudo pacman -S texlive-basic".into(),
+        ("pdflatex" | "xelatex", PkgMgr::Brew) => "brew install --cask mactex-no-gui".into(),
+        ("pdflatex" | "xelatex", PkgMgr::Winget) => "winget install MiKTeX.MiKTeX".into(),
+        _ => format!("install {bin}"),
+    }
+}
+
+fn fonts_recommended_cmd(mgr: PkgMgr) -> String {
+    match mgr {
+        PkgMgr::Apt | PkgMgr::Generic => "sudo apt install texlive-fonts-recommended".into(),
+        PkgMgr::Dnf => "sudo dnf install texlive-collection-fontsrecommended".into(),
+        PkgMgr::Pacman => "sudo pacman -S texlive-fontsrecommended".into(),
+        PkgMgr::Brew => "brew install --cask mactex-no-gui".into(),
+        PkgMgr::Winget => "winget install MiKTeX.MiKTeX".into(),
+    }
+}
+
+fn sty_install_cmd(file: &str, mgr: PkgMgr) -> String {
+    let stem = file
+        .strip_suffix(".sty")
+        .or_else(|| file.strip_suffix(".cls"))
+        .unwrap_or(file);
+    match (stem, mgr) {
+        ("mathptmx" | "times" | "helvet" | "palatino", _) => fonts_recommended_cmd(mgr),
+        ("lato", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install texlive-fonts-extra fonts-lato".into(),
+        ("enumitem" | "titlesec" | "fontawesome" | "fontawesome5" | "multirow" | "tabularx", PkgMgr::Apt | PkgMgr::Generic) => {
+            "sudo apt install texlive-latex-extra".into()
+        }
+        ("geometry" | "hyperref" | "graphicx" | "xcolor", PkgMgr::Apt | PkgMgr::Generic) => {
+            "sudo apt install texlive-latex-recommended".into()
+        }
+        (_, PkgMgr::Dnf) => format!("sudo dnf install 'tex({file})'"),
+        (_, PkgMgr::Pacman) => format!("sudo pacman -F {file}"),
+        (_, PkgMgr::Winget) => format!("Install \"{stem}\" via MiKTeX Console"),
+        _ => format!("sudo tlmgr install {stem}"),
+    }
+}
+
+pub fn detect_missing_deps(err_msg: &str) -> Vec<MissingDep> {
+    detect_missing_deps_for(err_msg, current_pkg_mgr())
+}
+
+pub fn detect_missing_deps_for(err_msg: &str, mgr: PkgMgr) -> Vec<MissingDep> {
+    let mut out: Vec<MissingDep> = Vec::new();
+    let mut push_unique = |label: String, reason: String, command: String| {
+        if !out.iter().any(|d| d.command == command) {
+            out.push(MissingDep {
+                label,
+                reason,
+                command,
+            });
+        }
+    };
+
+    let lower = err_msg.to_lowercase();
+    let missing_bin_hint = lower.contains("no such file or directory")
+        || lower.contains("not found")
+        || lower.contains("cannot find the file")
+        || lower.contains("os error 2");
+
+    if missing_bin_hint {
+        for bin in ["pdflatex", "xelatex", "pdftotext", "pdftocairo"] {
+            if err_msg.contains(&format!("failed to run {bin}"))
+                || err_msg.contains(&format!("{bin} failed"))
+            {
+                let reason = match bin {
+                    "pdflatex" | "xelatex" => format!("{bin} is needed to compile this LaTeX document."),
+                    _ => format!("{bin} (Poppler) is needed to render and inspect PDF pages."),
+                };
+                push_unique(bin.to_string(), reason, binary_install_cmd(bin, mgr));
+            }
+        }
+    }
+
+    // Missing TeX font metrics (e.g. mathptmx / times)
+    if ["ptmr7t", "ptmb7t", "ptmri7t", "ptmbi7t", "zptmcm7t", "ptmr8t"]
+        .iter()
+        .any(|m| err_msg.contains(m))
+        || (err_msg.contains("Metric (TFM) file not") && lower.contains("ptm"))
+    {
+        push_unique(
+            "mathptmx / Times fonts".into(),
+            "This document uses Times/mathptmx TeX font metrics that aren't installed locally.".into(),
+            fonts_recommended_cmd(mgr),
+        );
+    }
+
+    // `! LaTeX Error: File `foo.sty' not found.`
+    let mut scan = 0;
+    while let Some(pos) = err_msg[scan..].find("File `") {
+        let s = scan + pos + "File `".len();
+        if let Some(end_rel) = err_msg[s..].find('\'') {
+            let file = &err_msg[s..s + end_rel];
+            let tail = &err_msg[s + end_rel..];
+            if (tail.starts_with("' not found") || err_msg.contains("not found"))
+                && (file.ends_with(".sty") || file.ends_with(".cls"))
+                && is_safe_token(file)
+            {
+                let reason = format!("LaTeX package `{file}` isn't installed on this computer.");
+                push_unique(file.to_string(), reason, sty_install_cmd(file, mgr));
+            }
+            scan = s + end_rel + 1;
+        } else {
+            break;
+        }
+    }
+
+    // `! Package fontspec Error: The font "Lato" cannot be found.`
+    let mut fscan = 0;
+    while let Some(pos) = err_msg[fscan..].find("The font \"") {
+        let s = fscan + pos + "The font \"".len();
+        if let Some(end_rel) = err_msg[s..].find("\" cannot be found") {
+            let font = &err_msg[s..s + end_rel];
+            if is_safe_token(font) {
+                let cmd = match (font.to_ascii_lowercase().as_str(), mgr) {
+                    ("lato", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install fonts-lato".into(),
+                    ("lato", PkgMgr::Brew) => "brew install --cask font-lato".into(),
+                    ("lato", PkgMgr::Pacman) => "sudo pacman -S ttf-lato".into(),
+                    ("lato", PkgMgr::Dnf) => "sudo dnf install lato-fonts".into(),
+                    _ => format!("Install the \"{font}\" font on your system, then click Retry."),
+                };
+                push_unique(
+                    font.to_string(),
+                    format!("System font \"{font}\" isn't installed locally."),
+                    cmd,
+                );
+            }
+            fscan = s + end_rel + 1;
+        } else {
+            break;
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2150,5 +2345,55 @@ Body
         .unwrap();
         assert!(removed.contains(r"\relax"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detects_missing_binaries_across_os() {
+        let err = "failed to run xelatex: No such file or directory (os error 2)";
+        let apt = detect_missing_deps_for(err, PkgMgr::Apt);
+        assert_eq!(apt.len(), 1);
+        assert_eq!(apt[0].label, "xelatex");
+        assert!(apt[0].command.contains("texlive-xetex"));
+
+        let brew = detect_missing_deps_for("pdftotext failed: No such file or directory", PkgMgr::Brew);
+        assert_eq!(brew[0].command, "brew install poppler");
+
+        let win = detect_missing_deps_for("pdftocairo failed: program not found", PkgMgr::Winget);
+        assert_eq!(win[0].command, "winget install oschwartz10612.Poppler");
+
+        let arch = detect_missing_deps_for("failed to run pdflatex: No such file or directory", PkgMgr::Pacman);
+        assert_eq!(arch[0].command, "sudo pacman -S texlive-basic");
+    }
+
+    #[test]
+    fn detects_missing_sty_tfm_dedup_and_fontspec() {
+        let sty = "! LaTeX Error: File `enumitem.sty' not found.";
+        let hits = detect_missing_deps_for(sty, PkgMgr::Apt);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "enumitem.sty");
+        assert!(hits[0].command.contains("tlmgr install enumitem") || hits[0].command.contains("texlive-latex-extra"));
+
+        let tfm = "pdflatex error:\n! Font OT1/ptm/m/n/10.95=ptmr7t at 10.95pt not loadable: Metric (TFM) file not\n! Font OT1/ptm/b/n/17.28=ptmb7t at 17.28pt not loadable: Metric (TFM) file not\n! Font OT1/ztmcm/m/n/10.95=zptmcm7t at 10.95pt not loadable: Metric (TFM) file";
+        let thits = detect_missing_deps_for(tfm, PkgMgr::Apt);
+        assert_eq!(thits.len(), 1, "multiple ptm/mathptmx TFMs must dedup to one");
+        assert_eq!(thits[0].command, "sudo apt install texlive-fonts-recommended");
+
+        let font = "! Package fontspec Error: The font \"Lato\" cannot be found.";
+        let fhits = detect_missing_deps_for(font, PkgMgr::Apt);
+        assert_eq!(fhits.len(), 1);
+        assert_eq!(fhits[0].label, "Lato");
+        assert!(fhits[0].command.contains("fonts-lato"));
+    }
+
+    #[test]
+    fn detects_missing_ignores_syntax_errors_and_unsafe_names() {
+        assert!(detect_missing_deps_for("pdflatex error:\n! Undefined control sequence.", PkgMgr::Apt).is_empty());
+
+        let evil = "! LaTeX Error: File `foo;rm -rf /.sty' not found.";
+        assert!(detect_missing_deps_for(evil, PkgMgr::Apt).is_empty());
+
+        let evil_font = "! Package fontspec Error: The font \"Lato$(whoami)\" cannot be found.";
+        let hits = detect_missing_deps_for(evil_font, PkgMgr::Apt);
+        assert!(hits.is_empty(), "unsafe font name must not produce a command");
     }
 }

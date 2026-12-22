@@ -293,7 +293,11 @@ fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>
 }
 
 fn err_response(status: u16, msg: String) -> Response<std::io::Cursor<Vec<u8>>> {
-    json_response(status, serde_json::json!({ "error": msg }).to_string())
+    let missing = latex::detect_missing_deps(&msg);
+    json_response(
+        status,
+        serde_json::json!({ "error": msg, "missing": missing }).to_string(),
+    )
 }
 
 fn parse_args() -> Result<(Option<PathBuf>, u16, bool), String> {
@@ -438,10 +442,14 @@ fn handle_request(
                 .unwrap_or_default();
             match app.open_pending() {
                 Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
-                Err(e) => json_response(
-                    400,
-                    serde_json::json!({ "error": e, "file": file_name }).to_string(),
-                ),
+                Err(e) => {
+                    let missing = latex::detect_missing_deps(&e);
+                    json_response(
+                        400,
+                        serde_json::json!({ "error": e, "file": file_name, "missing": missing })
+                            .to_string(),
+                    )
+                }
             }
         }
         (Method::Post, "/api/pick-image") => {

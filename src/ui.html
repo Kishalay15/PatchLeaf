@@ -469,6 +469,65 @@
       margin-bottom: 5px;
       font-family: Inter, system-ui, sans-serif;
     }
+    .missing-box {
+      margin: 18px 0 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--warn-border);
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .missing-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+    .missing-item {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .missing-reason {
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    .missing-cmd-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .missing-cmd {
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      white-space: nowrap;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12px;
+    }
+    .copy-btn {
+      height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    details.log-details { margin: 12px 0 18px; }
+    details.log-details summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      user-select: none;
+    }
+    details.log-details .log-box { margin: 8px 0 0; }
     .err-actions {
       display: flex;
       justify-content: flex-end;
@@ -921,15 +980,62 @@
         ht.appendChild(p);
         head.appendChild(ht);
 
+        const missing = Array.isArray(loadError.missing) ? loadError.missing : [];
+        card.appendChild(head);
+
+        if (missing.length > 0) {
+          const mbox = document.createElement('div');
+          mbox.className = 'missing-box';
+          const mtitle = document.createElement('div');
+          mtitle.className = 'missing-title';
+          mtitle.textContent = missing.length === 1 ? 'Missing local dependency' : 'Missing local dependencies';
+          mbox.appendChild(mtitle);
+
+          for (const dep of missing) {
+            const item = document.createElement('div');
+            item.className = 'missing-item';
+            const reason = document.createElement('div');
+            reason.className = 'missing-reason';
+            reason.textContent = dep.reason;
+            const row = document.createElement('div');
+            row.className = 'missing-cmd-row';
+            const code = document.createElement('code');
+            code.className = 'missing-cmd';
+            code.textContent = dep.command;
+            const copy = document.createElement('button');
+            copy.type = 'button';
+            copy.className = 'copy-btn';
+            copy.textContent = 'Copy';
+            copy.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(dep.command);
+                copy.textContent = 'Copied';
+                setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+              } catch {
+                showToast('Select the command text and copy it manually.', 'warn', 'Clipboard blocked');
+              }
+            });
+            row.appendChild(code);
+            row.appendChild(copy);
+            item.appendChild(reason);
+            item.appendChild(row);
+            mbox.appendChild(item);
+          }
+          card.appendChild(mbox);
+        }
+
+        const details = document.createElement('details');
+        details.className = 'log-details';
+        if (missing.length === 0) details.open = true;
+        const sum = document.createElement('summary');
+        sum.textContent = 'Compiler output';
         const log = document.createElement('div');
         log.className = 'log-box';
-        const ll = document.createElement('div');
-        ll.className = 'log-label';
-        ll.textContent = 'Compiler output';
         const lt = document.createElement('div');
         lt.textContent = loadError.message;
-        log.appendChild(ll);
         log.appendChild(lt);
+        details.appendChild(sum);
+        details.appendChild(log);
 
         const actions = document.createElement('div');
         actions.className = 'err-actions';
@@ -945,8 +1051,7 @@
         actions.appendChild(openBtn);
         actions.appendChild(retryBtn);
 
-        card.appendChild(head);
-        card.appendChild(log);
+        card.appendChild(details);
         card.appendChild(actions);
         main.appendChild(card);
         return;
@@ -1182,7 +1287,8 @@
         });
         const data = await res.json();
         if (!res.ok) {
-          showToast(`${data.error || 'Edit rejected'}\nYour file was not changed.`, 'err', 'Could not save edit');
+          const hintCmd = data.missing && data.missing[0] ? `\nInstall: ${data.missing[0].command}` : '';
+          showToast(`${data.error || 'Edit rejected'}${hintCmd}\nYour file was not changed.`, 'err', 'Could not save edit');
           return;
         }
         loadError = null;
@@ -1228,7 +1334,11 @@
         const data = await res.json();
         loading = null;
         if (!res.ok) {
-          loadError = { file: data.file || picked.file || '', message: data.error || 'Failed to open file.' };
+          loadError = {
+            file: data.file || picked.file || '',
+            message: data.error || 'Failed to open file.',
+            missing: data.missing || [],
+          };
           state = null;
           render();
           return;
@@ -1254,7 +1364,11 @@
         const data = await res.json();
         loading = null;
         if (!res.ok) {
-          loadError = { file: prevFile, message: data.error || 'Failed to compile document.' };
+          loadError = {
+            file: prevFile,
+            message: data.error || 'Failed to compile document.',
+            missing: data.missing || [],
+          };
           state = null;
           render();
           return;
