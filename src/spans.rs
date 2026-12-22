@@ -43,6 +43,8 @@ pub struct EditRegion {
     pub rects: Vec<Rect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkTarget>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_image: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,13 +71,29 @@ struct RegionAccum {
     text: String,
     rects: Vec<Rect>,
     link: Option<LinkTarget>,
+    is_image: bool,
+}
+
+struct DetachedRun {
+    page: usize,
+    text: String,
+    rect: Rect,
 }
 
 pub fn extract_edit_regions(doc: &PagedDocument, world: &LocalWorld) -> Vec<EditRegion> {
     let mut map: BTreeMap<RegionKey, RegionAccum> = BTreeMap::new();
+    let mut detached: Vec<DetachedRun> = Vec::new();
     for (page_idx, page) in doc.pages().iter().enumerate() {
-        walk_frame(page_idx, &page.frame, Transform::identity(), world, &mut map);
+        walk_frame(
+            page_idx,
+            &page.frame,
+            Transform::identity(),
+            world,
+            &mut map,
+            &mut detached,
+        );
     }
+    resolve_detached_runs(&mut map, detached, world);
     map.into_iter()
         .enumerate()
         .map(|(idx, (k, v))| EditRegion {
@@ -89,8 +107,100 @@ pub fn extract_edit_regions(doc: &PagedDocument, world: &LocalWorld) -> Vec<Edit
             text: v.text,
             rects: v.rects,
             link: v.link,
+            is_image: v.is_image,
         })
         .collect()
+}
+
+/// Match detached text runs (e.g. `#strong(org)` / `#emph(dates)` inside macros)
+/// back to literal `Str` arguments in the main `.typ` file when counts match exactly.
+fn resolve_detached_runs(
+    map: &mut BTreeMap<RegionKey, RegionAccum>,
+    detached: Vec<DetachedRun>,
+    world: &LocalWorld,
+) {
+    if detached.is_empty() {
+        return;
+    }
+    let main_id = world.main();
+    let Ok(src) = world.source(main_id) else {
+        return;
+    };
+    let file = world.rel_path(main_id);
+    let src_text = src.text();
+
+    // Index all literal Str args in FuncCalls (skip `#let` / `#set` / `#show` / `#image` / `#link` / `#import` / `#include`)
+    let mut ast_by_text: BTreeMap<String, Vec<(usize, usize, String)>> = BTreeMap::new();
+    let mut stack = vec![LinkedNode::new(src.root())];
+    while let Some(n) = stack.pop() {
+        if n.kind() == SyntaxKind::FuncCall
+            && let Some(callee) = n.children().next()
+        {
+            let name = src_text.get(callee.range()).unwrap_or("");
+            if !matches!(
+                name,
+                "image" | "link" | "rgb" | "cmyk" | "text" | "page" | "document" | "set" | "font"
+            ) && let Some(args) = n.children().find(|c| c.kind() == SyntaxKind::Args)
+            {
+                for arg in args.children() {
+                    if arg.kind() == SyntaxKind::Str {
+                        let r = arg.range();
+                        if let Some(raw) = src_text.get(r.clone())
+                            && let Some(unesc) = unescape_typst_str(raw)
+                            && !unesc.trim().is_empty()
+                        {
+                            ast_by_text
+                                .entry(unesc)
+                                .or_default()
+                                .push((r.start, r.end, raw.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        for ch in n.children() {
+            stack.push(ch);
+        }
+    }
+    for hits in ast_by_text.values_mut() {
+        hits.sort_by_key(|h| h.0);
+    }
+
+    // Group detached runs by exact text in visual top-to-bottom order.
+    let mut runs_by_text: BTreeMap<String, Vec<DetachedRun>> = BTreeMap::new();
+    for run in detached {
+        runs_by_text.entry(run.text.clone()).or_default().push(run);
+    }
+    for (text, mut runs) in runs_by_text {
+        let Some(hits) = ast_by_text.get(&text) else {
+            continue;
+        };
+        if runs.len() != hits.len() {
+            continue;
+        }
+        runs.sort_by(|a, b| {
+            a.page
+                .cmp(&b.page)
+                .then_with(|| a.rect.y.total_cmp(&b.rect.y))
+                .then_with(|| a.rect.x.total_cmp(&b.rect.x))
+        });
+        for (run, (start, end, raw)) in runs.into_iter().zip(hits.iter()) {
+            let key = RegionKey {
+                page: run.page,
+                file: file.clone(),
+                start: *start,
+                end: *end,
+            };
+            map.entry(key).or_insert_with(|| RegionAccum {
+                kind: SpanKind::StringLiteral,
+                raw: raw.clone(),
+                text: text.clone(),
+                rects: vec![run.rect],
+                link: None,
+                is_image: false,
+            });
+        }
+    }
 }
 
 fn walk_frame(
@@ -99,20 +209,88 @@ fn walk_frame(
     ts: Transform,
     world: &LocalWorld,
     map: &mut BTreeMap<RegionKey, RegionAccum>,
+    detached: &mut Vec<DetachedRun>,
 ) {
     for (pos, item) in frame.items() {
         let local_ts = ts.pre_concat(Transform::translate(pos.x, pos.y));
         match item {
             FrameItem::Group(group) => {
                 let child_ts = local_ts.pre_concat(group.transform);
-                walk_frame(page, &group.frame, child_ts, world, map);
+                walk_frame(page, &group.frame, child_ts, world, map, detached);
             }
             FrameItem::Text(text) => {
-                collect_text_runs(page, text, local_ts, world, map);
+                collect_text_runs(page, text, local_ts, world, map, detached);
+            }
+            FrameItem::Image(_, size, span) => {
+                collect_image_region(page, *size, *span, local_ts, world, map);
             }
             _ => {}
         }
     }
+}
+
+fn collect_image_region(
+    page: usize,
+    size: typst::layout::Size,
+    span: Span,
+    ts: Transform,
+    world: &LocalWorld,
+    map: &mut BTreeMap<RegionKey, RegionAccum>,
+) {
+    let Some(file_id) = span.id() else { return };
+    let Ok(src) = world.source(file_id) else { return };
+    let Some(node) = src.find(span) else { return };
+    let mut cur = Some(node);
+    let mut img_str = None;
+    while let Some(n) = cur {
+        if n.kind() == SyntaxKind::FuncCall
+            && let Some(callee) = n.children().next()
+            && src.text().get(callee.range()) == Some("image")
+            && let Some(args) = n.children().find(|c| c.kind() == SyntaxKind::Args)
+            && let Some(str_node) = args.children().find(|c| c.kind() == SyntaxKind::Str)
+        {
+            let r = str_node.range();
+            if let Some(raw) = src.text().get(r.clone())
+                && let Some(path) = unescape_typst_str(raw)
+            {
+                img_str = Some((r.start, r.end, raw.to_string(), path));
+                break;
+            }
+        }
+        cur = n.parent().cloned();
+    }
+    let Some((start, end, raw, path)) = img_str else {
+        return;
+    };
+    let corners = [
+        Point::zero().transform(ts),
+        Point::new(size.x, typst::layout::Abs::zero()).transform(ts),
+        Point::new(typst::layout::Abs::zero(), size.y).transform(ts),
+        Point::new(size.x, size.y).transform(ts),
+    ];
+    let x0 = corners.iter().map(|p| p.x.to_pt()).fold(f64::INFINITY, f64::min);
+    let y0 = corners.iter().map(|p| p.y.to_pt()).fold(f64::INFINITY, f64::min);
+    let x1 = corners.iter().map(|p| p.x.to_pt()).fold(f64::NEG_INFINITY, f64::max);
+    let y1 = corners.iter().map(|p| p.y.to_pt()).fold(f64::NEG_INFINITY, f64::max);
+    let key = RegionKey {
+        page,
+        file: world.rel_path(file_id),
+        start,
+        end,
+    };
+    map.entry(key).or_insert_with(|| RegionAccum {
+        kind: SpanKind::StringLiteral,
+        raw,
+        text: path,
+        rects: vec![Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        }],
+        link: None,
+        is_image: true,
+    });
 }
 
 fn collect_text_runs(
@@ -121,6 +299,7 @@ fn collect_text_runs(
     ts: Transform,
     world: &LocalWorld,
     map: &mut BTreeMap<RegionKey, RegionAccum>,
+    detached: &mut Vec<DetachedRun>,
 ) {
     let metrics = text.font.metrics();
     let asc = metrics.ascender.at(text.size);
@@ -149,15 +328,6 @@ fn collect_text_runs(
         } else {
             ""
         };
-        let Some((file, start, end, kind, raw, display, link)) =
-            classify_span(span, run_text, world)
-        else {
-            continue;
-        };
-        if kind == SpanKind::Locked && raw.trim().is_empty() {
-            continue;
-        }
-
         let p0 = Point::new(run_start, -asc).transform(ts);
         let p1 = Point::new(run_end, -desc).transform(ts);
         let rect = Rect {
@@ -166,6 +336,21 @@ fn collect_text_runs(
             w: (p1.x.to_pt() - p0.x.to_pt()).abs(),
             h: (p1.y.to_pt() - p0.y.to_pt()).abs(),
         };
+        let Some((file, start, end, kind, raw, display, link)) =
+            classify_span(span, run_text, world)
+        else {
+            if !run_text.trim().is_empty() {
+                detached.push(DetachedRun {
+                    page,
+                    text: run_text.to_string(),
+                    rect,
+                });
+            }
+            continue;
+        };
+        if kind == SpanKind::Locked && raw.trim().is_empty() {
+            continue;
+        }
 
         let key = RegionKey { page, file, start, end };
         let entry = map.entry(key).or_insert_with(|| RegionAccum {
@@ -174,6 +359,7 @@ fn collect_text_runs(
             text: display,
             rects: Vec::new(),
             link,
+            is_image: false,
         });
         merge_line_rect(&mut entry.rects, rect);
     }
@@ -772,6 +958,53 @@ mod tests {
             patched,
             r#"See #link("https://new.example.com/")[(Live Demo)] now."#
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unlocks_internship_strong_emph_args() {
+        let src = r#"#let internship(org, role, dates) = {
+  block(width: 100%)[
+    #strong(org)
+    #v(4pt)
+    #grid(
+      columns: (1fr, auto),
+      [#strong(role)], [#emph(dates)],
+    )
+  ]
+}
+#internship("CHARTER LAW CHAMBERS", "Legal Intern", "Jul 2026 - Aug 2026")"#;
+        let (dir, world, doc) = compile_sample("intern_args", src);
+        let regions = extract_edit_regions(&doc, &world);
+        for want in ["CHARTER LAW CHAMBERS", "Legal Intern", "Jul 2026 - Aug 2026"] {
+            let hit = regions
+                .iter()
+                .find(|r| r.text == want)
+                .unwrap_or_else(|| panic!("expected region for {want:?}, got {regions:#?}"));
+            assert_eq!(hit.kind, SpanKind::StringLiteral, "{want} must be StringLiteral");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extracts_image_region_and_updates_path() {
+        let src = r#"#image("logo.svg", width: 3cm)"#;
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("typst_span_img_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#;
+        fs::write(dir.join("logo.svg"), svg).unwrap();
+        let file = dir.join("doc.typ");
+        fs::write(&file, src).unwrap();
+        let world = LocalWorld::new(file).unwrap();
+        let doc = world.compile().unwrap();
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.text == "logo.svg" && r.kind == SpanKind::StringLiteral)
+            .unwrap_or_else(|| panic!("expected image region, got {regions:#?}"));
+        assert_eq!(hit.text, "logo.svg");
+        assert_eq!(hit.rects.len(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -204,6 +204,13 @@ impl AppState {
         self.state()
     }
 
+    pub fn root_dir(&self) -> Option<&Path> {
+        match self.backend.as_ref()? {
+            DocBackend::Typst(w) => Some(w.root()),
+            DocBackend::Latex(w) => Some(w.root()),
+        }
+    }
+
     pub fn undo(&mut self) -> Result<StateResponse, String> {
         let (path, prev) = self
             .undo
@@ -382,6 +389,32 @@ fn handle_request(
                 Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
                 Err(e) => err_response(400, e),
             }
+        }
+        (Method::Post, "/api/pick-image") => {
+            let Some(root) = app.root_dir().map(|p| p.to_path_buf()) else {
+                return err_response(400, "no file open".into());
+            };
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose Image")
+                .add_filter("Images", &["png", "jpg", "jpeg", "svg", "webp", "gif"])
+                .set_directory(&root)
+                .pick_file();
+            let Some(src_path) = picked else {
+                return json_response(200, serde_json::json!({ "cancelled": true }).to_string());
+            };
+            let rel = if let Ok(r) = src_path.strip_prefix(&root) {
+                r.to_string_lossy().into_owned()
+            } else {
+                let Some(name) = src_path.file_name() else {
+                    return err_response(400, "invalid image path".into());
+                };
+                let dest = root.join(name);
+                if let Err(e) = fs::copy(&src_path, &dest) {
+                    return err_response(400, format!("failed to copy image: {e}"));
+                }
+                name.to_string_lossy().into_owned()
+            };
+            json_response(200, serde_json::json!({ "path": rel }).to_string())
         }
         (Method::Post, "/api/undo") => match app.undo() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),

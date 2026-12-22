@@ -86,6 +86,10 @@ impl LocalWorld {
         &self.main_rel
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Resolve a project-relative path strictly inside `self.root`.
     pub fn resolve_path(&self, rel: &str) -> Result<PathBuf, String> {
         let p = Path::new(rel);

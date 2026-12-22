@@ -137,6 +137,7 @@
       transition: background 80ms ease;
     }
     .hit.locked { cursor: not-allowed; }
+    .hit.image { cursor: pointer; }
     .hit.hover {
       background: var(--accent-soft);
       outline: 1px solid var(--accent-ring);
@@ -242,6 +243,9 @@
       <span id="pop-loc"></span>
     </div>
     <textarea id="pop-input"></textarea>
+    <div id="pop-img-wrap" style="display:none; margin-top:8px;">
+      <button id="pop-pick-img" type="button" style="color:#0f172a; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:6px; padding:6px 10px; font-size:13px; cursor:pointer;">Choose Image…</button>
+    </div>
     <div id="pop-url-wrap">
       <label for="pop-url">Link URL</label>
       <input id="pop-url" type="text" placeholder="https://..." />
@@ -322,7 +326,7 @@
           const locked = r.kind === 'Locked';
           for (const rect of r.rects) {
             const hit = document.createElement('div');
-            hit.className = locked ? 'hit locked' : 'hit';
+            hit.className = locked ? 'hit locked' : (r.is_image ? 'hit image' : 'hit');
             hit.dataset.rid = r.id;
             hit.style.left = `${rect.x * zoom}px`;
             hit.style.top = `${rect.y * zoom}px`;
@@ -330,7 +334,7 @@
             hit.style.height = `${Math.max(rect.h * zoom, 6)}px`;
             hit.title = locked
               ? `Computed/locked (${r.file}:${r.start}..${r.end})`
-              : `Click to edit (${r.kind})`;
+              : (r.is_image ? `Click to replace image (${r.text})` : `Click to edit (${r.kind})`);
             hit.addEventListener('mouseenter', () => setActiveHover(r.id, true));
             hit.addEventListener('mouseleave', () => setActiveHover(r.id, false));
             hit.addEventListener('click', (e) => {
@@ -356,13 +360,21 @@
       $('pop-loc').textContent = `${region.file} [${region.start}..${region.end}]`;
       const input = $('pop-input');
       input.value = region.text;
+      const imgWrap = $('pop-img-wrap');
       const urlWrap = $('pop-url-wrap');
       const urlInput = $('pop-url');
-      if (region.link) {
+      if (region.is_image) {
+        imgWrap.style.display = 'block';
+        urlWrap.style.display = 'none';
+        urlInput.value = '';
+        $('pop-kind').textContent = 'Image file path';
+      } else if (region.link) {
+        imgWrap.style.display = 'none';
         urlWrap.style.display = 'block';
         urlInput.value = region.link.url;
         $('pop-kind').textContent = 'Link text & URL';
       } else {
+        imgWrap.style.display = 'none';
         urlWrap.style.display = 'none';
         urlInput.value = '';
       }
@@ -466,6 +478,19 @@
     }
 
     $('open-btn').addEventListener('click', openFile);
+    $('pop-pick-img').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/pick-image', {
+          method: 'POST',
+          headers: { 'X-Typst-Edit': '1' },
+        });
+        const data = await res.json();
+        if (!res.ok) { showToast(data.error || 'Failed to pick image'); return; }
+        if (!data.cancelled && data.path) $('pop-input').value = data.path;
+      } catch (err) {
+        showToast(`Network error: ${err}`);
+      }
+    });
     $('zoom-in').addEventListener('click', () => { zoom = Math.min(2.5, zoom + 0.15); render(); });
     $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, zoom - 0.15); render(); });
     $('pop-cancel').addEventListener('click', closeEditor);

@@ -40,6 +40,10 @@ impl LatexWorld {
         &self.main_rel
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn resolve_path(&self, rel: &str) -> Result<PathBuf, String> {
         let p = Path::new(rel);
         if p.is_absolute() {
@@ -478,6 +482,7 @@ fn match_lines_to_regions(page: usize, lines: &[BboxLine], entries: &[TexEntry])
                         text: e.text.clone(),
                         rects: vec![rect],
                         link: e.link.clone(),
+                        is_image: false,
                     });
                 break;
             }
