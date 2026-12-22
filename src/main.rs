@@ -239,7 +239,7 @@ impl AppState {
 
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     let mut tmp = path.to_path_buf().into_os_string();
-    tmp.push(".typst-edit.tmp");
+    tmp.push(".patchleaf.tmp");
     let tmp_path = PathBuf::from(tmp);
     fs::write(&tmp_path, content).map_err(|e| format!("write failed: {e}"))?;
     fs::rename(&tmp_path, path).map_err(|e| format!("rename failed: {e}"))
@@ -307,7 +307,7 @@ fn check_request_guards(
             }
         }
         if custom_hdr != Some("1") {
-            return Err("missing X-Typst-Edit header".into());
+            return Err("missing X-Patchleaf header".into());
         }
     }
     Ok(())
@@ -327,7 +327,7 @@ fn handle_request(
         header_val(req, "Host"),
         header_val(req, "Origin"),
         header_val(req, "Sec-Fetch-Site"),
-        header_val(req, "X-Typst-Edit"),
+        header_val(req, "X-Patchleaf"),
         method_str,
         port,
     ) {
@@ -458,7 +458,7 @@ fn main() {
     });
     let bound_port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(port);
     let url = format!("http://127.0.0.1:{bound_port}");
-    println!("typst-edit running at {url}");
+    println!("Patchleaf running at {url}");
     if !no_open {
         let _ = webbrowser::open(&url);
     }

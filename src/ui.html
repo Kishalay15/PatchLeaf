@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>typst-edit</title>
+  <title>Patchleaf</title>
   <style>
     :root {
       --bg: #e9ecef;
@@ -222,7 +222,7 @@
 </head>
 <body>
   <header>
-    <span class="brand">typst-edit</span>
+    <span class="brand">Patchleaf</span>
     <span class="file" id="file-label">No file open</span>
     <button id="open-btn">Open File…</button>
     <span class="spacer"></span>
@@ -426,7 +426,7 @@
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-Typst-Edit': '1',
+            'X-Patchleaf': '1',
           },
           body: JSON.stringify(body),
         });
@@ -461,7 +461,7 @@
       try {
         const res = await fetch('/api/open', {
           method: 'POST',
-          headers: { 'X-Typst-Edit': '1' },
+          headers: { 'X-Patchleaf': '1' },
         });
         const data = await res.json();
         if (!res.ok) {
@@ -482,7 +482,7 @@
       try {
         const res = await fetch('/api/pick-image', {
           method: 'POST',
-          headers: { 'X-Typst-Edit': '1' },
+          headers: { 'X-Patchleaf': '1' },
         });
         const data = await res.json();
         if (!res.ok) { showToast(data.error || 'Failed to pick image'); return; }
@@ -511,7 +511,7 @@
     $('undo-btn').addEventListener('click', async () => {
       const res = await fetch('/api/undo', {
         method: 'POST',
-        headers: { 'X-Typst-Edit': '1' },
+        headers: { 'X-Patchleaf': '1' },
       });
       const data = await res.json();
       if (!res.ok) { showToast(data.error || 'Undo failed'); return; }

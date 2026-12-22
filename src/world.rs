@@ -185,7 +185,7 @@ mod tests {
 
     fn tmp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("typst_edit_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("patchleaf_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -1943,6 +1943,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "patchleaf"
+version = "0.1.0"
+dependencies = [
+ "rfd",
+ "serde",
+ "serde_json",
+ "tiny_http",
+ "typst",
+ "typst-kit",
+ "typst-layout",
+ "typst-pdf",
+ "typst-svg",
+ "webbrowser",
+]
+
+[[package]]
 name = "pdf-writer"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3132,22 +3148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bcee505dac6702dd1c5e65aa2e94a6179d19ee09e2e5637d7313db91765dc4e0"
 dependencies = [
  "bitflags",
-]
-
-[[package]]
-name = "typst-edit"
-version = "0.1.0"
-dependencies = [
- "rfd",
- "serde",
- "serde_json",
- "tiny_http",
- "typst",
- "typst-kit",
- "typst-layout",
- "typst-pdf",
- "typst-svg",
- "webbrowser",
 ]
 
 [[package]]

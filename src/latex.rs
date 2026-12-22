@@ -79,7 +79,7 @@ impl LatexWorld {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let tmp = std::env::temp_dir().join(format!("typst_edit_texbuild_{nanos}"));
+        let tmp = std::env::temp_dir().join(format!("patchleaf_texbuild_{nanos}"));
         fs::create_dir_all(&tmp).map_err(|e| format!("cannot create temp dir: {e}"))?;
 
         let src_text = match override_text {
@@ -564,7 +564,7 @@ mod tests {
 
     fn tmp_tex(name: &str, content: &str) -> (PathBuf, PathBuf) {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("typst_edit_tex_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("patchleaf_tex_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("doc.tex");
         fs::write(&file, content).unwrap();

@@ -1,4 +1,4 @@
-# typst-edit
+# Patchleaf
 
 Minimal local visual click-to-edit editor for `.typ` (Typst 0.15.1) and `.tex` (LaTeX via local `pdflatex` / `xelatex`) files.
 
@@ -7,7 +7,7 @@ Minimal local visual click-to-edit editor for `.typ` (Typst 0.15.1) and `.tex` (
 **No-code (double-click / launcher):**
 
 ```bash
-./target/debug/typst-edit
+./target/debug/patchleaf
 ```
 
 Opens your browser automatically — click **Open .typ / .tex File…** to pick a file using the native OS file picker.
