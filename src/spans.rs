@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use typst::World;
 use typst::layout::{Frame, FrameItem, Point, Transform};
-use typst::syntax::{FileId, Span, SyntaxKind};
+use typst::syntax::{FileId, LinkedNode, Source, Span, SyntaxKind};
 use typst::text::TextItem;
 use typst_layout::PagedDocument;
 use crate::world::LocalWorld;
@@ -259,10 +259,7 @@ fn unescape_typst_str(raw: &str) -> Option<String> {
                 'n' => out.push('\n'),
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
-                other => {
-                    out.push('\\');
-                    out.push(other);
-                }
+                _ => return None,
             }
         } else {
             out.push(c);
@@ -290,13 +287,54 @@ fn escape_typst_str(text: &str) -> String {
 
 fn escape_typst_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if matches!(c, '\\' | '#' | '$' | '*' | '_' | '[' | ']' | '@' | '<' | '>' | '`') {
+    let mut line_start = true;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '\n' {
+            out.push(c);
+            line_start = true;
+            i += 1;
+            continue;
+        }
+        let is_comment_open = c == '/' && matches!(next, Some('/' | '*'));
+        let is_line_prefix = line_start && matches!(c, '=' | '-' | '+' | '/');
+        let is_special = matches!(
+            c,
+            '\\' | '#' | '$' | '*' | '_' | '[' | ']' | '@' | '<' | '>' | '`' | '~'
+        );
+        if is_special || is_comment_open || is_line_prefix {
             out.push('\\');
         }
         out.push(c);
+        if line_start && !c.is_whitespace() {
+            line_start = false;
+        }
+        i += 1;
     }
     out
+}
+
+fn node_matches_kind(src: &str, start: usize, end: usize, kind: SpanKind) -> bool {
+    let parsed = Source::detached(src.to_string());
+    let root = LinkedNode::new(parsed.root());
+    let mut node = match root.leaf_at(start, typst::syntax::Side::After) {
+        Some(n) => n,
+        None => return false,
+    };
+    while node.range().start != start || node.range().end != end {
+        node = match node.parent() {
+            Some(p) => p.clone(),
+            None => return false,
+        };
+    }
+    match kind {
+        SpanKind::MarkupText => node.kind() == SyntaxKind::Text,
+        SpanKind::StringLiteral => node.kind() == SyntaxKind::Str,
+        SpanKind::Locked => false,
+    }
 }
 
 pub fn apply_edit(src: &str, req: &EditRequest) -> Result<String, String> {
@@ -312,6 +350,9 @@ pub fn apply_edit(src: &str, req: &EditRequest) -> Result<String, String> {
     let current = &src[req.start..req.end];
     if current != req.expected_old {
         return Err("source changed since preview loaded; reload and retry".into());
+    }
+    if !node_matches_kind(src, req.start, req.end, req.kind) {
+        return Err("edit range does not match declared syntax node kind".into());
     }
     let replacement = match req.kind {
         SpanKind::StringLiteral => escape_typst_str(&req.new_text),
@@ -458,6 +499,60 @@ mod tests {
             .find(|r| r.text.contains("foobar") || r.raw.contains("a + b"))
             .expect("expected computed span region");
         assert_eq!(hit.kind, SpanKind::Locked);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn locks_string_with_unicode_escape() {
+        let src = "#let f(s) = s\n#f(\"a\\u{2013}b\")";
+        let (dir, world, doc) = compile_sample("uesc", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions.iter().find(|r| r.raw.contains("2013")).expect("expected unicode str region");
+        assert_eq!(hit.kind, SpanKind::Locked);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_forged_kind_on_non_text_span() {
+        let src = "#let x = 1\n// secret comment\nHello";
+        let comment_start = src.find("// secret").unwrap();
+        let comment_end = comment_start + "// secret comment".len();
+        let req = EditRequest {
+            file: "doc.typ".into(),
+            start: comment_start,
+            end: comment_end,
+            kind: SpanKind::MarkupText,
+            expected_old: "// secret comment".into(),
+            new_text: "pwned".into(),
+        };
+        assert!(apply_edit(src, &req).is_err());
+    }
+
+    #[test]
+    fn escapes_tilde_comments_and_line_prefixes() {
+        let src = "Plain text";
+        let (dir, world, doc) = compile_sample("esc_more", src);
+        let hit = extract_edit_regions(&doc, &world)
+            .into_iter()
+            .find(|r| r.text == "Plain text")
+            .unwrap();
+        let req = EditRequest {
+            file: hit.file.clone(),
+            start: hit.start,
+            end: hit.end,
+            kind: SpanKind::MarkupText,
+            expected_old: hit.raw.clone(),
+            new_text: "a~b // not comment /* ok */\n= Heading\n- bullet\n+ num\n/ term".into(),
+        };
+        let patched = apply_edit(src, &req).unwrap();
+        assert!(patched.contains("\\~"), "tilde must be escaped: {patched}");
+        assert!(patched.contains("\\//"), "line comment must be escaped: {patched}");
+        assert!(patched.contains("\\/\\*"), "block comment open must be escaped: {patched}");
+        assert!(patched.contains("\\= Heading"), "heading prefix must be escaped: {patched}");
+        assert!(patched.contains("\\- bullet"), "list prefix must be escaped: {patched}");
+        let mut w = world;
+        w.set_override(&dir.join("doc.typ"), patched);
+        assert!(w.compile().is_ok(), "escaped markup must compile cleanly");
         let _ = fs::remove_dir_all(dir);
     }
 }

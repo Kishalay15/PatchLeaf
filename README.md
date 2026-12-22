@@ -22,5 +22,6 @@ Open `http://127.0.0.1:7878`, click any highlighted text to edit inline, and sav
 ## MVP Limits
 
 - `.typ` only (no `.tex`)
-- Computed text (loops, string concat, `upper(title)`) is locked read-only
+- Computed text (loops, string concat, `upper(title)`) and strings with `\u{...}` escapes are locked read-only
+- Macro string argument mapping works only for single-run unsplit literals (wrapped/hyphenated or fallback-font macro args stay locked)
 - No drag-and-drop layout editing or adding/deleting bullets yet

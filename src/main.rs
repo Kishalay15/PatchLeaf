@@ -5,7 +5,10 @@ use serde::Serialize;
 use spans::{EditRegion, EditRequest, apply_edit, extract_edit_regions};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+const MAX_BODY: u64 = 1024 * 1024;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
@@ -79,6 +82,9 @@ impl AppState {
 
     pub fn edit(&mut self, req: EditRequest) -> Result<StateResponse, String> {
         let path = self.world.resolve_path(&req.file)?;
+        if path.extension().and_then(|e| e.to_str()) != Some("typ") {
+            return Err("only .typ files can be edited".into());
+        }
         let old = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", req.file))?;
         let patched = apply_edit(&old, &req)?;
@@ -106,8 +112,12 @@ impl AppState {
     }
 
     pub fn undo(&mut self) -> Result<StateResponse, String> {
-        let (path, prev) = self.undo.pop().ok_or_else(|| "nothing to undo".to_string())?;
-        write_atomic(&path, &prev)?;
+        let (path, prev) = self
+            .undo
+            .last()
+            .ok_or_else(|| "nothing to undo".to_string())?;
+        write_atomic(path, prev)?;
+        self.undo.pop();
         self.state()
     }
 
@@ -155,21 +165,96 @@ fn parse_args() -> Result<(PathBuf, u16), String> {
     Ok((file, port))
 }
 
-fn handle_request(app: &mut AppState, req: &mut tiny_http::Request) -> Response<std::io::Cursor<Vec<u8>>> {
+fn header_val<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str())
+}
+
+fn check_request_guards(
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    custom_hdr: Option<&str>,
+    method: &str,
+    port: u16,
+) -> Result<(), String> {
+    let ok_host = |h: &str| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}");
+    match host {
+        Some(h) if ok_host(h) => {}
+        _ => return Err("forbidden host header".into()),
+    }
+    if method == "POST" {
+        if sec_fetch_site == Some("cross-site") {
+            return Err("cross-site request blocked".into());
+        }
+        if let Some(o) = origin {
+            let ok_origin = o == format!("http://127.0.0.1:{port}")
+                || o == format!("http://localhost:{port}");
+            if !ok_origin {
+                return Err("forbidden origin header".into());
+            }
+        }
+        if custom_hdr != Some("1") {
+            return Err("missing X-Typst-Edit header".into());
+        }
+    }
+    Ok(())
+}
+
+fn handle_request(
+    app: &mut AppState,
+    req: &mut tiny_http::Request,
+    port: u16,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let method_str = match req.method() {
+        Method::Post => "POST",
+        Method::Get => "GET",
+        _ => "OTHER",
+    };
+    if let Err(msg) = check_request_guards(
+        header_val(req, "Host"),
+        header_val(req, "Origin"),
+        header_val(req, "Sec-Fetch-Site"),
+        header_val(req, "X-Typst-Edit"),
+        method_str,
+        port,
+    ) {
+        return err_response(403, msg);
+    }
+
     let path = req.url().split('?').next().unwrap_or("/");
     match (req.method(), path) {
         (Method::Get, "/") => {
-            let header = Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
-            Response::from_data(include_str!("ui.html").as_bytes().to_vec()).with_header(header)
+            let ct = Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
+            let csp = Header::from_bytes(
+                &b"Content-Security-Policy"[..],
+                &b"default-src 'self'; img-src 'self' blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"[..],
+            )
+            .unwrap();
+            let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
+            Response::from_data(include_str!("ui.html").as_bytes().to_vec())
+                .with_header(ct)
+                .with_header(csp)
+                .with_header(nosniff)
         }
         (Method::Get, "/api/state") => match app.state() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
             Err(e) => err_response(500, e),
         },
         (Method::Post, "/api/edit") => {
+            if let Some(len) = req.body_length()
+                && len as u64 > MAX_BODY
+            {
+                return err_response(413, "request body too large".into());
+            }
             let mut body = String::new();
-            if let Err(e) = req.as_reader().read_to_string(&mut body) {
+            if let Err(e) = req.as_reader().take(MAX_BODY + 1).read_to_string(&mut body) {
                 return err_response(400, format!("bad request body: {e}"));
+            }
+            if body.len() as u64 > MAX_BODY {
+                return err_response(413, "request body too large".into());
             }
             let edit_req: EditRequest = match serde_json::from_str(&body) {
                 Ok(v) => v,
@@ -220,9 +305,10 @@ fn main() {
         eprintln!("cannot bind {addr}: {e}");
         std::process::exit(1);
     });
-    println!("typst-edit running at http://{addr}");
+    let bound_port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(port);
+    println!("typst-edit running at http://127.0.0.1:{bound_port}");
     for mut req in server.incoming_requests() {
-        let resp = handle_request(&mut app, &mut req);
+        let resp = handle_request(&mut app, &mut req, bound_port);
         let _ = req.respond(resp);
     }
 }
@@ -313,5 +399,57 @@ mod tests {
         let bytes = app.export_pdf().unwrap();
         assert!(bytes.starts_with(b"%PDF-"), "expected PDF header");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn app_rejects_edit_that_fails_dry_run_compile() {
+        let (dir, file) = tmp_doc("dryrun", "#let f(s) = s\n#include \"part.typ\"");
+        let part = dir.join("part.typ");
+        fs::write(&part, "hello").unwrap();
+        let mut app = AppState::new(file.clone()).unwrap();
+        let orig = fs::read_to_string(&file).unwrap();
+        let start = orig.find("\"part.typ\"").unwrap();
+        let end = start + "\"part.typ\"".len();
+        let req = EditRequest {
+            file: "doc.typ".into(),
+            start,
+            end,
+            kind: SpanKind::StringLiteral,
+            expected_old: "\"part.typ\"".into(),
+            new_text: "missing.typ".into(),
+        };
+        assert!(app.edit(req).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), orig);
+        assert!(!dir.join("doc.typ.bak").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn app_rejects_non_typ_edit_target() {
+        let (dir, file) = tmp_doc("nontyp", "Hello");
+        let txt = dir.join("notes.txt");
+        fs::write(&txt, "secret").unwrap();
+        let mut app = AppState::new(file).unwrap();
+        let req = EditRequest {
+            file: "notes.txt".into(),
+            start: 0,
+            end: 6,
+            kind: SpanKind::MarkupText,
+            expected_old: "secret".into(),
+            new_text: "hacked".into(),
+        };
+        assert!(app.edit(req).is_err());
+        assert_eq!(fs::read_to_string(&txt).unwrap(), "secret");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn check_request_guards_blocks_rebinding_and_csrf() {
+        let ok = check_request_guards(Some("127.0.0.1:7878"), None, None, Some("1"), "POST", 7878);
+        assert!(ok.is_ok());
+        assert!(check_request_guards(Some("evil.com:7878"), None, None, Some("1"), "GET", 7878).is_err());
+        assert!(check_request_guards(Some("127.0.0.1:7878"), Some("http://evil.com"), None, Some("1"), "POST", 7878).is_err());
+        assert!(check_request_guards(Some("127.0.0.1:7878"), None, Some("cross-site"), Some("1"), "POST", 7878).is_err());
+        assert!(check_request_guards(Some("127.0.0.1:7878"), None, None, None, "POST", 7878).is_err());
     }
 }

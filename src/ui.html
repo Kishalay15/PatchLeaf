@@ -99,7 +99,7 @@
       box-shadow: 0 4px 20px rgba(15, 23, 42, 0.14);
       line-height: 0;
     }
-    .page svg {
+    .page img {
       display: block;
       width: 100%;
       height: 100%;
@@ -213,6 +213,7 @@
     let zoom = 1.35;
     let activeRegion = null;
     let toastTimer = null;
+    let blobUrls = [];
 
     const $ = (id) => document.getElementById(id);
 
@@ -237,6 +238,8 @@
       $('undo-btn').disabled = !state.can_undo;
       $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
 
+      blobUrls.forEach((u) => URL.revokeObjectURL(u));
+      blobUrls = [];
       const main = $('pages');
       main.innerHTML = '';
 
@@ -247,7 +250,13 @@
         card.className = 'page';
         card.style.width = `${pxW}px`;
         card.style.height = `${pxH}px`;
-        card.innerHTML = page.svg;
+        const img = document.createElement('img');
+        const url = URL.createObjectURL(new Blob([page.svg], { type: 'image/svg+xml' }));
+        blobUrls.push(url);
+        img.src = url;
+        img.alt = 'Document page';
+        img.draggable = false;
+        card.appendChild(img);
 
         const overlay = document.createElement('div');
         overlay.className = 'overlay';
@@ -316,7 +325,10 @@
       try {
         const res = await fetch('/api/edit', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Typst-Edit': '1',
+          },
           body: JSON.stringify({
             file: activeRegion.file,
             start: activeRegion.start,
@@ -367,7 +379,10 @@
       }
     });
     $('undo-btn').addEventListener('click', async () => {
-      const res = await fetch('/api/undo', { method: 'POST' });
+      const res = await fetch('/api/undo', {
+        method: 'POST',
+        headers: { 'X-Typst-Edit': '1' },
+      });
       const data = await res.json();
       if (!res.ok) { showToast(data.error || 'Undo failed'); return; }
       state = data;
