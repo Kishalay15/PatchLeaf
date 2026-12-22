@@ -1820,6 +1820,14 @@ pub fn detect_missing_deps_for(err_msg: &str, mgr: PkgMgr) -> Vec<MissingDep> {
         }
     }
 
+    let font_install_cmd = |font: &str| match (font.to_ascii_lowercase().as_str(), mgr) {
+        ("lato", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install fonts-lato".into(),
+        ("lato", PkgMgr::Brew) => "brew install --cask font-lato".into(),
+        ("lato", PkgMgr::Pacman) => "sudo pacman -S ttf-lato".into(),
+        ("lato", PkgMgr::Dnf) => "sudo dnf install lato-fonts".into(),
+        _ => format!("Install the \"{font}\" font on your system, then click Retry."),
+    };
+
     // `! Package fontspec Error: The font "Lato" cannot be found.`
     let mut fscan = 0;
     while let Some(pos) = err_msg[fscan..].find("The font \"") {
@@ -1827,20 +1835,37 @@ pub fn detect_missing_deps_for(err_msg: &str, mgr: PkgMgr) -> Vec<MissingDep> {
         if let Some(end_rel) = err_msg[s..].find("\" cannot be found") {
             let font = &err_msg[s..s + end_rel];
             if is_safe_token(font) {
-                let cmd = match (font.to_ascii_lowercase().as_str(), mgr) {
-                    ("lato", PkgMgr::Apt | PkgMgr::Generic) => "sudo apt install fonts-lato".into(),
-                    ("lato", PkgMgr::Brew) => "brew install --cask font-lato".into(),
-                    ("lato", PkgMgr::Pacman) => "sudo pacman -S ttf-lato".into(),
-                    ("lato", PkgMgr::Dnf) => "sudo dnf install lato-fonts".into(),
-                    _ => format!("Install the \"{font}\" font on your system, then click Retry."),
-                };
                 push_unique(
                     font.to_string(),
                     format!("System font \"{font}\" isn't installed locally."),
-                    cmd,
+                    font_install_cmd(font),
                 );
             }
             fscan = s + end_rel + 1;
+        } else {
+            break;
+        }
+    }
+
+    // TeX Live xelatex often prints `! I can't find file `FontName'.` before fontspec's message.
+    let mut xscan = 0;
+    while let Some(pos) = err_msg[xscan..].find("I can't find file `") {
+        let s = xscan + pos + "I can't find file `".len();
+        if let Some(end_rel) = err_msg[s..].find('\'') {
+            let name = &err_msg[s..s + end_rel];
+            let is_tfm = ["ptmr7t", "ptmb7t", "ptmri7t", "ptmbi7t", "zptmcm7t", "ptmr8t"]
+                .contains(&name);
+            let is_local_asset = [".tex", ".cls", ".sty", ".png", ".jpg", ".jpeg", ".pdf", ".svg"]
+                .iter()
+                .any(|ext| name.to_ascii_lowercase().ends_with(ext));
+            if name.len() >= 3 && !is_tfm && !is_local_asset && is_safe_token(name) {
+                push_unique(
+                    name.to_string(),
+                    format!("Font \"{name}\" isn't installed locally."),
+                    font_install_cmd(name),
+                );
+            }
+            xscan = s + end_rel + 1;
         } else {
             break;
         }
@@ -2395,5 +2420,20 @@ Body
         let evil_font = "! Package fontspec Error: The font \"Lato$(whoami)\" cannot be found.";
         let hits = detect_missing_deps_for(evil_font, PkgMgr::Apt);
         assert!(hits.is_empty(), "unsafe font name must not produce a command");
+    }
+
+    #[test]
+    fn detects_xelatex_cant_find_file_font() {
+        let log = "xelatex error:\n! I can't find file `NotARealFontXYZ'.\n! Emergency stop.\n! I can't find file `BI'.\n! I can't find file `B'.\n! I can't find file `NotARealFontXYZ'.";
+        let hits = detect_missing_deps_for(log, PkgMgr::Apt);
+        assert_eq!(hits.len(), 1, "expected only NotARealFontXYZ, got {hits:?}");
+        assert_eq!(hits[0].label, "NotARealFontXYZ");
+        assert!(hits[0].command.contains("NotARealFontXYZ"));
+
+        assert!(
+            detect_missing_deps_for("! I can't find file `chapter1.tex'.", PkgMgr::Apt).is_empty()
+        );
+        let ptm = "! I can't find file `ptmr7t'.\n! Font OT1/ptm/m/n/10.95=ptmr7t not loadable: Metric (TFM) file not";
+        assert_eq!(detect_missing_deps_for(ptm, PkgMgr::Apt).len(), 1);
     }
 }
