@@ -1,0 +1,3 @@
+mod world;
+
+fn main() {}
