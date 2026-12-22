@@ -2,7 +2,7 @@ mod latex;
 mod spans;
 mod world;
 
-use latex::{LatexWorld, apply_latex_edits};
+use latex::{LatexWorld, apply_latex_edits, resolve_cls_to_tex};
 use serde::{Deserialize, Serialize};
 use spans::{EditRegion, EditRequest, apply_edits, extract_edit_regions};
 
@@ -48,13 +48,18 @@ pub struct AppState {
     backend: Option<DocBackend>,
     undo: Vec<(PathBuf, String)>,
     backed_up: HashSet<PathBuf>,
+    pending_open: Option<PathBuf>,
 }
 
 fn load_backend(main_path: PathBuf) -> Result<DocBackend, String> {
     match main_path.extension().and_then(|e| e.to_str()) {
         Some("tex") => Ok(DocBackend::Latex(LatexWorld::new(main_path)?)),
+        Some("cls") => {
+            let tex_path = resolve_cls_to_tex(&main_path)?;
+            Ok(DocBackend::Latex(LatexWorld::new(tex_path)?))
+        }
         Some("typ") => Ok(DocBackend::Typst(LocalWorld::new(main_path)?)),
-        _ => Err("only .typ and .tex files are supported".into()),
+        _ => Err("only .typ, .tex, and .cls files are supported".into()),
     }
 }
 
@@ -64,6 +69,7 @@ impl AppState {
             backend: None,
             undo: Vec::new(),
             backed_up: HashSet::new(),
+            pending_open: None,
         }
     }
 
@@ -72,7 +78,25 @@ impl AppState {
             backend: Some(load_backend(main_path)?),
             undo: Vec::new(),
             backed_up: HashSet::new(),
+            pending_open: None,
         })
+    }
+
+    pub fn set_pending_open(&mut self, path: PathBuf) -> String {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.pending_open = Some(path);
+        name
+    }
+
+    pub fn open_pending(&mut self) -> Result<StateResponse, String> {
+        let path = self
+            .pending_open
+            .take()
+            .ok_or_else(|| "no file selected".to_string())?;
+        self.open_file(path)
     }
 
     pub fn open_file(&mut self, main_path: PathBuf) -> Result<StateResponse, String> {
@@ -391,19 +415,33 @@ fn handle_request(
                 Err(e) => err_response(400, e),
             }
         }
-        (Method::Post, "/api/open") => {
+        (Method::Post, "/api/pick") => {
             let picked = rfd::FileDialog::new()
-                .set_title("Open Typst or LaTeX Document")
-                .add_filter("Typst & LaTeX", &["typ", "tex"])
+                .set_title("Open Typst, LaTeX, or Class Document")
+                .add_filter("Typst, LaTeX & Class", &["typ", "tex", "cls"])
                 .add_filter("Typst", &["typ"])
                 .add_filter("LaTeX", &["tex"])
+                .add_filter("LaTeX Class", &["cls"])
                 .pick_file();
             let Some(path) = picked else {
                 return json_response(200, serde_json::json!({ "cancelled": true }).to_string());
             };
-            match app.open_file(path) {
+            let file = app.set_pending_open(path);
+            json_response(200, serde_json::json!({ "file": file }).to_string())
+        }
+        (Method::Post, "/api/open") => {
+            let file_name = app
+                .pending_open
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match app.open_pending() {
                 Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
-                Err(e) => err_response(400, e),
+                Err(e) => json_response(
+                    400,
+                    serde_json::json!({ "error": e, "file": file_name }).to_string(),
+                ),
             }
         }
         (Method::Post, "/api/pick-image") => {
@@ -637,6 +675,19 @@ mod tests {
         assert_eq!(opened.file.as_deref(), Some("doc.typ"));
         assert_eq!(opened.pages.len(), 1);
         assert!(!opened.can_undo);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn app_pick_and_open_pending_flow() {
+        let (dir, file) = tmp_doc("pending", "Pending doc");
+        let mut app = AppState::empty();
+        assert!(app.open_pending().is_err());
+        let name = app.set_pending_open(file);
+        assert_eq!(name, "doc.typ");
+        let opened = app.open_pending().unwrap();
+        assert_eq!(opened.file.as_deref(), Some("doc.typ"));
+        assert!(app.open_pending().is_err(), "pending_open must be consumed");
         let _ = fs::remove_dir_all(dir);
     }
 }

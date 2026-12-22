@@ -104,13 +104,24 @@ impl LatexWorld {
             fs::write(&dest, content).map_err(|e| format!("cannot write temp {rel}: {e}"))?;
         }
 
-        let engine = detect_engine(&src_text);
+        let mut engine = detect_engine(&src_text);
         let mut texinputs = tmp.to_string_lossy().into_owned();
         texinputs.push_str("//:");
         texinputs.push_str(&self.root.to_string_lossy());
         texinputs.push_str("//:");
         if let Ok(existing) = std::env::var("TEXINPUTS") {
             texinputs.push_str(&existing);
+        }
+
+        // shortcut: skip doomed pdflatex run when mathptmx/times TFM metrics are absent locally
+        // (avoids ~45s mktextfm stalls); temp-only NimbusRoman swap keeps original .tex untouched.
+        if engine == "pdflatex"
+            && !has_ptmr7t_tfm()
+            && let Some(patched_tmp) = mathptmx_to_nimbus_fallback(&src_text)
+        {
+            fs::write(&tex_in_tmp, &patched_tmp)
+                .map_err(|e| format!("cannot write fallback temp tex: {e}"))?;
+            engine = "xelatex";
         }
 
         let out = Command::new(engine)
@@ -123,6 +134,7 @@ impl LatexWorld {
             .arg(&tex_in_tmp)
             .output()
             .map_err(|e| format!("failed to run {engine}: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
 
         let stem = Path::new(&self.main_rel)
             .file_stem()
@@ -130,7 +142,6 @@ impl LatexWorld {
             .to_string_lossy();
         let pdf_path = tmp.join(format!("{stem}.pdf"));
 
-        let stdout = String::from_utf8_lossy(&out.stdout);
         let has_real_error = stdout.lines().any(|l| {
             l.starts_with("! ") && !l.contains("pzdr")
         });
@@ -170,7 +181,7 @@ impl LatexWorld {
             let bbox_xml = String::from_utf8_lossy(&bbox_out.stdout);
             let parsed_pages = parse_bbox_pages(&bbox_xml);
             let (tex_entries, tex_images) = extract_latex_entries(&src_text, &self.main_rel);
-            let mut tex_rules = find_hrule_entries(&src_text, &self.main_rel);
+            let mut tex_rules = find_rule_entries(&src_text, &self.main_rel);
             if tex_rules.is_empty()
                 && let Some(cls_rel) = find_local_cls(&src_text)
                 && let Ok(cls_path) = self.resolve_path(&cls_rel)
@@ -180,7 +191,7 @@ impl LatexWorld {
                     _ => fs::read_to_string(&cls_path).ok(),
                 };
                 if let Some(ct) = cls_text {
-                    tex_rules = find_hrule_entries(&ct, &cls_rel);
+                    tex_rules = find_rule_entries(&ct, &cls_rel);
                 }
             }
 
@@ -243,7 +254,7 @@ impl LatexWorld {
             if !svg_rules.is_empty() && !tex_rules.is_empty() {
                 if tex_rules.len() == 1 {
                     let (rfile, rs, re, rraw) = &tex_rules[0];
-                    let (w_meta, t_meta) = parse_hrule_meta(rraw, svg_rules[0].2);
+                    let (w_meta, t_meta) = parse_rule_meta(rraw, svg_rules[0].2);
                     for pidx in 0..pages.len() {
                         let rects: Vec<Rect> = svg_rules
                             .iter()
@@ -276,7 +287,7 @@ impl LatexWorld {
                     for ((rfile, rs, re, rraw), (pidx, rect, sw)) in
                         tex_rules.into_iter().zip(svg_rules)
                     {
-                        let (w_meta, t_meta) = parse_hrule_meta(&rraw, sw);
+                        let (w_meta, t_meta) = parse_rule_meta(&rraw, sw);
                         pages[pidx].regions.push(EditRegion {
                             id: format!("lr{pidx}_{rs}_{re}"),
                             page: pidx,
@@ -803,6 +814,59 @@ fn parse_svg_rules(svg: &str) -> Vec<(Rect, f64)> {
     out
 }
 
+fn has_ptmr7t_tfm() -> bool {
+    static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PRESENT.get_or_init(|| {
+        Command::new("kpsewhich")
+            .arg("ptmr7t.tfm")
+            .output()
+            .map(|o| o.status.success() && !o.stdout.is_empty())
+            .unwrap_or(false)
+    })
+}
+
+fn mathptmx_to_nimbus_fallback(src: &str) -> Option<String> {
+    const NIMBUS_DIR: &str = "/usr/share/fonts/opentype/urw-base35/";
+    if !Path::new("/usr/share/fonts/opentype/urw-base35/NimbusRoman-Regular.otf").exists() {
+        return None;
+    }
+    let replacement = format!(
+        "\\usepackage{{fontspec}}\n\\setmainfont{{NimbusRoman}}[Path={NIMBUS_DIR},Extension=.otf,UprightFont=*-Regular,BoldFont=*-Bold,ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]"
+    );
+    for needle in ["\\usepackage{mathptmx}", "\\usepackage{times}"] {
+        if src.contains(needle) {
+            return Some(src.replacen(needle, &replacement, 1));
+        }
+    }
+    None
+}
+
+pub fn resolve_cls_to_tex(cls_path: &Path) -> Result<PathBuf, String> {
+    let canon = fs::canonicalize(cls_path)
+        .map_err(|e| format!("cannot open {}: {e}", cls_path.display()))?;
+    let cls_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid .cls filename".to_string())?;
+    let dir = canon
+        .parent()
+        .ok_or_else(|| "class file has no parent directory".to_string())?;
+    let mut tex_files: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("cannot read folder: {e}"))?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("tex"))
+        .collect();
+    tex_files.sort();
+    for tex in tex_files {
+        if let Ok(src) = fs::read_to_string(&tex)
+            && find_local_cls(&src).as_deref() == Some(cls_name)
+        {
+            return fs::canonicalize(&tex).map_err(|e| format!("cannot resolve {}: {e}", tex.display()));
+        }
+    }
+    Err(format!("no .tex document in this folder uses {cls_name}"))
+}
+
 fn find_local_cls(src: &str) -> Option<String> {
     let idx = src.find("\\documentclass")?;
     let mut i = idx + "\\documentclass".len();
@@ -816,7 +880,7 @@ fn find_local_cls(src: &str) -> Option<String> {
     Some(format!("{name}.cls"))
 }
 
-fn find_hrule_entries(src: &str, file: &str) -> Vec<(String, usize, usize, String)> {
+fn find_rule_entries(src: &str, file: &str) -> Vec<(String, usize, usize, String)> {
     let mut out = Vec::new();
     let bytes = src.as_bytes();
     let mut i = 0usize;
@@ -852,34 +916,66 @@ fn find_hrule_entries(src: &str, file: &str) -> Vec<(String, usize, usize, Strin
                 i = end;
                 continue;
             }
+        } else if bytes[i] == b'\\' && src[i..].starts_with("\\rule") {
+            let after_cmd = i + "\\rule".len();
+            let next_is_alpha = bytes.get(after_cmd).is_some_and(|b| b.is_ascii_alphabetic());
+            if !next_is_alpha {
+                let mut j = skip_opt_bracket(src, after_cmd);
+                j = skip_ws(src, j);
+                if let Some((_, we)) = find_brace_group(src, j) {
+                    let k = skip_ws(src, we + 1);
+                    if let Some((_, he)) = find_brace_group(src, k) {
+                        let end = he + 1;
+                        out.push((file.to_string(), i, end, src[i..end].to_string()));
+                        i = end;
+                        continue;
+                    }
+                }
+            }
         }
         i += 1;
     }
     out
 }
 
-fn parse_hrule_meta(raw: &str, fallback_thick_pt: f64) -> (String, String) {
+fn tex_width_to_ui(v: &str) -> String {
+    if v == "\\linewidth" || v == "\\textwidth" {
+        "100%".into()
+    } else if let Some(num) = v
+        .strip_suffix("\\linewidth")
+        .or_else(|| v.strip_suffix("\\textwidth"))
+        && let Ok(f) = num.parse::<f64>()
+    {
+        format!("{}%", (f * 100.0).round() as i64)
+    } else {
+        v.to_string()
+    }
+}
+
+fn parse_rule_meta(raw: &str, fallback_thick_pt: f64) -> (String, String) {
     let mut width = "100%".to_string();
     let mut thick = format!("{fallback_thick_pt:.2}")
         .trim_end_matches('0')
         .trim_end_matches('.')
         .to_string()
         + "pt";
+    if raw.starts_with("\\rule") {
+        let j = skip_ws(raw, skip_opt_bracket(raw, "\\rule".len()));
+        if let Some((ws, we)) = find_brace_group(raw, j) {
+            width = tex_width_to_ui(raw[ws..we].trim());
+            let k = skip_ws(raw, we + 1);
+            if let Some((hs, he)) = find_brace_group(raw, k) {
+                thick = raw[hs..he].trim().to_string();
+            }
+        }
+        return (width, thick);
+    }
     let toks: Vec<&str> = raw.split_whitespace().collect();
     let mut k = 1;
     while k + 1 < toks.len() {
         match toks[k] {
             "width" => {
-                let v = toks[k + 1];
-                if v == "\\linewidth" || v == "\\textwidth" {
-                    width = "100%".into();
-                } else if let Some(num) = v.strip_suffix("\\linewidth").or_else(|| v.strip_suffix("\\textwidth"))
-                    && let Ok(f) = num.parse::<f64>()
-                {
-                    width = format!("{}%", (f * 100.0).round() as i64);
-                } else {
-                    width = v.to_string();
-                }
+                width = tex_width_to_ui(toks[k + 1]);
                 k += 2;
             }
             "height" => {
@@ -892,7 +988,7 @@ fn parse_hrule_meta(raw: &str, fallback_thick_pt: f64) -> (String, String) {
     (width, thick)
 }
 
-fn format_latex_rule(spec: &str) -> Result<String, String> {
+fn format_latex_rule(expected_old: &str, spec: &str) -> Result<String, String> {
     match parse_rule_spec(spec)? {
         RuleEdit::Remove => Ok("\\relax".into()),
         RuleEdit::Update {
@@ -911,7 +1007,11 @@ fn format_latex_rule(spec: &str) -> Result<String, String> {
             } else {
                 width
             };
-            Ok(format!("\\hrule width {tex_w} height {thickness}"))
+            if expected_old.starts_with("\\rule") {
+                Ok(format!("\\rule{{{tex_w}}}{{{thickness}}}"))
+            } else {
+                Ok(format!("\\hrule width {tex_w} height {thickness}"))
+            }
         }
     }
 }
@@ -1539,10 +1639,13 @@ pub fn apply_latex_edits(src: &str, reqs: &[EditRequest]) -> Result<String, Stri
                 let is_hrule = req.expected_old.starts_with("\\hrule")
                     && !req.expected_old["\\hrule".len()..]
                         .starts_with(|c: char| c.is_ascii_alphabetic());
-                if !is_hrule {
-                    return Err("rule edit target is not an \\hrule".into());
+                let is_rule = req.expected_old.starts_with("\\rule")
+                    && !req.expected_old["\\rule".len()..]
+                        .starts_with(|c: char| c.is_ascii_alphabetic());
+                if !is_hrule && !is_rule {
+                    return Err("rule edit target is not an \\hrule or \\rule".into());
                 }
-                format_latex_rule(&req.new_text)?
+                format_latex_rule(&req.expected_old, &req.new_text)?
             }
             SpanKind::Locked => unreachable!(),
         };
@@ -1948,6 +2051,93 @@ Work
 
         let removed = apply_latex_edits(
             cls,
+            &[EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: SpanKind::Rule,
+                expected_old: hit.raw.clone(),
+                new_text: "remove".into(),
+            }],
+        )
+        .unwrap();
+        assert!(removed.contains(r"\relax"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_mathptmx_falls_back_to_local_nimbus_without_touching_source() {
+        let src = r#"\documentclass{article}
+\usepackage{mathptmx}
+\begin{document}
+Hello Times Fallback
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("mathptmx", src);
+        let world = LatexWorld::new(file.clone()).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let hit = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.text == "Hello Times Fallback")
+            .expect("expected text region via NimbusRoman fallback");
+        assert_eq!(&src[hit.start..hit.end], "Hello Times Fallback");
+        assert_eq!(fs::read_to_string(&file).unwrap(), src);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_resolves_cls_to_sibling_tex() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("patchleaf_cls_resolve_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let cls = dir.join("myres.cls");
+        fs::write(&cls, "\\ProvidesClass{myres}\\LoadClass{article}\n").unwrap();
+        assert!(resolve_cls_to_tex(&cls).is_err());
+
+        let tex = dir.join("cv.tex");
+        fs::write(&tex, "\\documentclass{myres}\n\\begin{document}Hi\\end{document}\n").unwrap();
+        assert_eq!(resolve_cls_to_tex(&cls).unwrap(), fs::canonicalize(&tex).unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn latex_edits_and_removes_rule_command() {
+        let src = r#"\documentclass{article}
+\begin{document}
+Title
+
+\rule{3cm}{1pt}
+
+Body
+\end{document}
+"#;
+        let (dir, file) = tmp_tex("rulecmd", src);
+        let world = LatexWorld::new(file).unwrap();
+        let pages = world.compile_pages(None).unwrap();
+        let hit = pages[0]
+            .regions
+            .iter()
+            .find(|r| r.kind == SpanKind::Rule)
+            .expect("expected \\rule region");
+        assert_eq!(hit.raw, r"\rule{3cm}{1pt}");
+
+        let resized = apply_latex_edits(
+            src,
+            &[EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: SpanKind::Rule,
+                expected_old: hit.raw.clone(),
+                new_text: "50%|2pt".into(),
+            }],
+        )
+        .unwrap();
+        assert!(resized.contains(r"\rule{0.5\linewidth}{2pt}"));
+
+        let removed = apply_latex_edits(
+            src,
             &[EditRequest {
                 file: hit.file.clone(),
                 start: hit.start,

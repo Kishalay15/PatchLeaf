@@ -372,6 +372,58 @@
     }
     .privacy-note svg.ico { margin-top: 2px; color: var(--ink-faint); }
 
+    /* Loading placeholder card */
+    .loader-card {
+      width: min(560px, calc(100vw - 32px));
+      text-align: center;
+      padding: 30px 28px 26px;
+    }
+    .loader-head {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .loader-head h1 { font-size: 17px; margin: 0; }
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border: 2.5px solid var(--border);
+      border-top-color: var(--primary);
+      border-radius: 9999px;
+      animation: spin 0.75s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .skel-sheet {
+      margin: 20px auto 0;
+      width: 100%;
+      padding: 22px 24px;
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .skel-line {
+      height: 10px;
+      border-radius: 4px;
+      background: linear-gradient(90deg, var(--border-soft) 25%, var(--surface-hover) 50%, var(--border-soft) 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.25s ease-in-out infinite;
+    }
+    .skel-line.title { height: 15px; width: 42%; margin: 0 auto 4px; }
+    .skel-line.short { width: 58%; }
+    .skel-line.mid { width: 78%; }
+    .skel-line.full { width: 100%; }
+    .skel-rule { height: 1px; background: var(--border); margin: 4px 0; }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
     /* Error state card */
     .error-card {
       width: min(560px, calc(100vw - 32px));
@@ -708,6 +760,7 @@
 
     let state = null;
     let loadError = null;
+    let loading = null;
     let zoom = 1.35;
     let activeRegion = null;
     let blobUrls = [];
@@ -796,6 +849,55 @@
       blobUrls = [];
       main.innerHTML = '';
 
+      if (loading) {
+        filePill.classList.toggle('hidden', !loading.file);
+        filePill.classList.remove('error');
+        filePill.textContent = loading.file || 'loading…';
+        zoomGroup.classList.add('hidden');
+        undoBtn.disabled = true;
+        pdfBtn.classList.add('disabled');
+        $('status-dot').style.display = 'inline-block';
+        $('status-dot').className = 'dot editing';
+        $('status-text').textContent = loading.file ? `Opening ${loading.file}…` : 'Compiling document…';
+
+        const card = document.createElement('div');
+        card.className = 'state-card loader-card';
+        const head = document.createElement('div');
+        head.className = 'loader-head';
+        const spin = document.createElement('div');
+        spin.className = 'spinner';
+        const h1 = document.createElement('h1');
+        h1.textContent = loading.file ? `Opening ${loading.file}…` : 'Opening document…';
+        head.appendChild(spin);
+        head.appendChild(h1);
+
+        const p = document.createElement('p');
+        p.style.margin = '0';
+        p.style.fontSize = '13px';
+        p.textContent = 'Compiling preview locally — your file has not been changed.';
+
+        const sheet = document.createElement('div');
+        sheet.className = 'skel-sheet';
+        sheet.innerHTML = `
+          <div class="skel-line title"></div>
+          <div class="skel-line short" style="margin:0 auto;"></div>
+          <div class="skel-rule"></div>
+          <div class="skel-line mid"></div>
+          <div class="skel-line full"></div>
+          <div class="skel-line full"></div>
+          <div class="skel-line short"></div>
+          <div class="skel-rule"></div>
+          <div class="skel-line mid"></div>
+          <div class="skel-line full"></div>
+          <div class="skel-line mid"></div>
+        `;
+        card.appendChild(head);
+        card.appendChild(p);
+        card.appendChild(sheet);
+        main.appendChild(card);
+        return;
+      }
+
       if (loadError) {
         filePill.classList.toggle('hidden', !loadError.file);
         filePill.classList.add('error');
@@ -864,18 +966,18 @@
         card.innerHTML = `
           <div class="state-icon">${ICON_DOC_EDIT}</div>
           <h1>Edit Typst &amp; LaTeX resumes without touching code</h1>
-          <p>Pick a <code>.typ</code> or <code>.tex</code> file, click any text, link, or image on the page to edit, and export PDF.</p>
+          <p>Pick a <code>.typ</code>, <code>.tex</code>, or <code>.cls</code> file, click any text, link, line, or image on the page to edit, and export PDF.</p>
         `;
         const cta = document.createElement('button');
         cta.type = 'button';
         cta.className = 'btn-primary cta-lg';
-        cta.innerHTML = `${ICON_FOLDER}<span>Open .typ / .tex File…</span>`;
+        cta.innerHTML = `${ICON_FOLDER}<span>Open .typ / .tex / .cls File…</span>`;
         cta.addEventListener('click', openFile);
         card.appendChild(cta);
 
         const sup = document.createElement('div');
         sup.className = 'supported';
-        sup.innerHTML = 'Supported: <span class="ext-badge">.typ</span> · <span class="ext-badge">.tex</span>';
+        sup.innerHTML = 'Supported: <span class="ext-badge">.typ</span> · <span class="ext-badge">.tex</span> · <span class="ext-badge">.cls</span>';
         card.appendChild(sup);
 
         const priv = document.createElement('div');
@@ -1098,34 +1200,61 @@
 
     async function openFile() {
       try {
-        const res = await fetch('/api/open', {
+        const pickRes = await fetch('/api/pick', {
           method: 'POST',
           headers: { 'X-Patchleaf': '1' },
         });
-        const data = await res.json();
-        if (!res.ok) {
-          loadError = { file: '', message: data.error || 'Failed to open file.' };
+        const picked = await pickRes.json();
+        if (!pickRes.ok) {
+          loading = null;
+          loadError = { file: '', message: picked.error || 'Failed to open file picker.' };
           state = null;
           closeEditor();
           render();
           return;
         }
-        if (data.cancelled) return;
-        loadError = null;
-        state = data;
+        if (picked.cancelled) return;
+
+        // Immediately show skeleton loader while backend compiles the chosen file.
         closeEditor();
+        loadError = null;
+        loading = { file: picked.file || '' };
+        render();
+
+        const res = await fetch('/api/open', {
+          method: 'POST',
+          headers: { 'X-Patchleaf': '1' },
+        });
+        const data = await res.json();
+        loading = null;
+        if (!res.ok) {
+          loadError = { file: data.file || picked.file || '', message: data.error || 'Failed to open file.' };
+          state = null;
+          render();
+          return;
+        }
+        state = data;
         render();
       } catch (err) {
+        loading = null;
         showToast(`Network error: ${err}`, 'err', 'Could not open file');
+        render();
       }
     }
 
     async function loadState() {
+      const prevFile = (loadError && loadError.file) || (state && state.file) || '';
+      if (prevFile) {
+        loading = { file: prevFile };
+        loadError = null;
+        render();
+      }
       try {
         const res = await fetch('/api/state');
         const data = await res.json();
+        loading = null;
         if (!res.ok) {
-          loadError = { file: (state && state.file) || '', message: data.error || 'Failed to compile document.' };
+          loadError = { file: prevFile, message: data.error || 'Failed to compile document.' };
           state = null;
           render();
           return;
@@ -1134,7 +1263,8 @@
         state = data;
         render();
       } catch (err) {
-        loadError = { file: '', message: `Network error: ${err}` };
+        loading = null;
+        loadError = { file: prevFile, message: `Network error: ${err}` };
         state = null;
         render();
       }
