@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Patchleaf</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect x='32' y='32' width='448' height='448' rx='112' fill='%230F172A'/%3E%3Cpath d='M148 264C148 198 202 148 274 148h10v80h80v28c0 64-50 108-116 108H148z' fill='%23fff'/%3E%3Cpath d='M300 148l64 64h-64z' fill='%23fff'/%3E%3Cpath fill-rule='evenodd' d='M210 264c0-38 32-64 72-64h14v54c0 38-32 64-72 64h-14zm4 50l54-64 5 5-54 63z' fill='%232563EB'/%3E%3C/svg%3E" />
   <style>
     :root {
       --bg: #f1f5f9;
@@ -106,16 +107,16 @@
       letter-spacing: -0.015em;
     }
     .brand-mark {
-      width: 26px;
-      height: 26px;
+      width: 28px;
+      height: 28px;
       border-radius: 7px;
-      background: var(--primary);
-      color: #fff;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      overflow: hidden;
     }
-    .brand-mark svg.ico { width: 15px; height: 15px; }
+    .brand-mark svg { width: 28px; height: 28px; display: block; }
+    html.dark .brand-mark svg rect { stroke: #334155; stroke-width: 14; }
     .divider {
       width: 1px;
       height: 20px;
@@ -312,17 +313,15 @@
       box-shadow: var(--paper-shadow);
     }
     .state-icon {
-      width: 48px;
-      height: 48px;
-      margin: 0 auto 18px;
-      border-radius: 12px;
-      background: var(--primary-soft);
-      color: var(--primary);
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 16px;
       display: flex;
       align-items: center;
       justify-content: center;
     }
-    .state-icon svg.ico { width: 22px; height: 22px; }
+    .state-icon svg { width: 64px; height: 64px; display: block; }
+    html.dark .state-icon svg rect { stroke: #334155; stroke-width: 10; }
     .state-card h1 {
       margin: 0 0 8px;
       font-size: 22px;
@@ -575,7 +574,7 @@
   <header>
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">
-        <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="11" x2="11" y2="11"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect x="32" y="32" width="448" height="448" rx="112" fill="#0F172A"/><path d="M148 264C148 198 202 148 274 148H284V228H364V256C364 320 314 364 248 364H148Z" fill="#FFFFFF"/><path d="M300 148L364 212H300Z" fill="#FFFFFF"/><path fill-rule="evenodd" clip-rule="evenodd" d="M210 264C210 226 242 200 282 200H296V254C296 292 264 318 224 318H210ZM214 314L268 250L273 255L219 318Z" fill="#2563EB"/></svg>
       </span>
       <span>Patchleaf</span>
     </div>
@@ -656,7 +655,7 @@
     const ICON_LOCK = '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
     const ICON_ALERT = '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
     const ICON_CLOSE = '<svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-    const ICON_DOC_EDIT = '<svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18l4-4-2-2-4 4v2h2z"/></svg>';
+    const ICON_DOC_EDIT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect x="32" y="32" width="448" height="448" rx="112" fill="#0F172A"/><path d="M148 264C148 198 202 148 274 148H284V228H364V256C364 320 314 364 248 364H148Z" fill="#FFFFFF"/><path d="M300 148L364 212H300Z" fill="#FFFFFF"/><path fill-rule="evenodd" clip-rule="evenodd" d="M210 264C210 226 242 200 282 200H296V254C296 292 264 318 224 318H210ZM214 314L268 250L273 255L219 318Z" fill="#2563EB"/></svg>';
     const ICON_FOLDER = '<svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
     const ICON_SHIELD = '<svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
     const ICON_RETRY = '<svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';

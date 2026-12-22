@@ -1,6 +1,10 @@
-# Patchleaf
+<p align="center">
+  <img src="assets/patchleaf-logo.svg" alt="Patchleaf logo" width="96" height="96" />
+</p>
 
-**Click the page. Patch the source. Keep the perfection.**
+<h1 align="center">Patchleaf</h1>
+
+<p align="center"><strong>Click the page. Patch the source. Keep the perfection.</strong></p>
 
 Patchleaf is a tiny, local-first visual editor for **Typst (`.typ`)** and **LaTeX (`.tex`)** documents — built for friends, students, and teammates who don't want to touch markup just to fix a typo, swap a logo, or update a link.
 

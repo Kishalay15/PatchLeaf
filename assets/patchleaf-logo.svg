@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <!-- App Icon Badge -->
+  <rect x="32" y="32" width="448" height="448" rx="112" fill="#0F172A" />
+
+  <!-- White Leaf-Page Silhouette with Folded Corner Cutout -->
+  <path
+    d="M148 264
+       C148 198 202 148 274 148
+       L284 148
+       L284 228
+       L364 228
+       L364 256
+       C364 320 314 364 248 364
+       L148 364
+       Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Top-Right Folded Corner Triangle -->
+  <path
+    d="M300 148
+       L364 212
+       L300 212
+       Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Cobalt Blue Center Leaf-Patch with Diagonal Vein Cutout -->
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M210 264
+       C210 226 242 200 282 200
+       L296 200
+       L296 254
+       C296 292 264 318 224 318
+       L210 318
+       Z
+       M214 314
+       L268 250
+       L273 255
+       L219 318
+       Z"
+    fill="#2563EB"
+  />
+</svg>
