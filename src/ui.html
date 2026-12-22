@@ -291,9 +291,9 @@
       if (!state.file) {
         const card = document.createElement('div');
         card.id = 'empty-state';
-        card.innerHTML = '<h2>Open a Typst document</h2><p>Pick a <code>.typ</code> file to preview and click any text or link directly to edit — no coding required.</p>';
+        card.innerHTML = '<h2>Open a Typst or LaTeX document</h2><p>Pick a <code>.typ</code> or <code>.tex</code> file to preview and click any text or link directly to edit — no coding required.</p>';
         const btn = document.createElement('button');
-        btn.textContent = 'Open .typ File…';
+        btn.textContent = 'Open .typ / .tex File…';
         btn.addEventListener('click', openFile);
         card.appendChild(btn);
         main.appendChild(card);

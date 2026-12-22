@@ -1,6 +1,8 @@
+mod latex;
 mod spans;
 mod world;
 
+use latex::{LatexWorld, apply_latex_edits};
 use serde::{Deserialize, Serialize};
 use spans::{EditRegion, EditRequest, apply_edits, extract_edit_regions};
 
@@ -37,16 +39,29 @@ pub struct StateResponse {
     pub pages: Vec<PagePayload>,
 }
 
+enum DocBackend {
+    Typst(LocalWorld),
+    Latex(LatexWorld),
+}
+
 pub struct AppState {
-    world: Option<LocalWorld>,
+    backend: Option<DocBackend>,
     undo: Vec<(PathBuf, String)>,
     backed_up: HashSet<PathBuf>,
+}
+
+fn load_backend(main_path: PathBuf) -> Result<DocBackend, String> {
+    match main_path.extension().and_then(|e| e.to_str()) {
+        Some("tex") => Ok(DocBackend::Latex(LatexWorld::new(main_path)?)),
+        Some("typ") => Ok(DocBackend::Typst(LocalWorld::new(main_path)?)),
+        _ => Err("only .typ and .tex files are supported".into()),
+    }
 }
 
 impl AppState {
     pub fn empty() -> Self {
         Self {
-            world: None,
+            backend: None,
             undo: Vec::new(),
             backed_up: HashSet::new(),
         }
@@ -54,58 +69,63 @@ impl AppState {
 
     pub fn new(main_path: PathBuf) -> Result<Self, String> {
         Ok(Self {
-            world: Some(LocalWorld::new(main_path)?),
+            backend: Some(load_backend(main_path)?),
             undo: Vec::new(),
             backed_up: HashSet::new(),
         })
     }
 
     pub fn open_file(&mut self, main_path: PathBuf) -> Result<StateResponse, String> {
-        let world = LocalWorld::new(main_path)?;
-        self.world = Some(world);
+        let backend = load_backend(main_path)?;
+        self.backend = Some(backend);
         self.undo.clear();
         self.backed_up.clear();
         self.state()
     }
 
     pub fn state(&self) -> Result<StateResponse, String> {
-        let Some(world) = self.world.as_ref() else {
+        let Some(backend) = self.backend.as_ref() else {
             return Ok(StateResponse {
                 file: None,
                 can_undo: false,
                 pages: Vec::new(),
             });
         };
-        let doc = world.compile().map_err(|e| e.join("\n"))?;
-        let mut all_regions = extract_edit_regions(&doc, world);
-        let svg_opts = SvgOptions::default();
-
-        let pages = doc
-            .pages()
-            .iter()
-            .enumerate()
-            .map(|(idx, page)| {
-                let mut regions = Vec::new();
-                let mut keep = Vec::new();
-                for r in all_regions.drain(..) {
-                    if r.page == idx {
-                        regions.push(r);
-                    } else {
-                        keep.push(r);
-                    }
-                }
-                all_regions = keep;
-                PagePayload {
-                    width: page.frame.width().to_pt(),
-                    height: page.frame.height().to_pt(),
-                    svg: typst_svg::svg(page, &svg_opts),
-                    regions,
-                }
-            })
-            .collect();
+        let (file, pages) = match backend {
+            DocBackend::Typst(world) => {
+                let doc = world.compile().map_err(|e| e.join("\n"))?;
+                let mut all_regions = extract_edit_regions(&doc, world);
+                let svg_opts = SvgOptions::default();
+                let pages = doc
+                    .pages()
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, page)| {
+                        let mut regions = Vec::new();
+                        let mut keep = Vec::new();
+                        for r in all_regions.drain(..) {
+                            if r.page == idx {
+                                regions.push(r);
+                            } else {
+                                keep.push(r);
+                            }
+                        }
+                        all_regions = keep;
+                        PagePayload {
+                            width: page.frame.width().to_pt(),
+                            height: page.frame.height().to_pt(),
+                            svg: typst_svg::svg(page, &svg_opts),
+                            regions,
+                        }
+                    })
+                    .collect();
+                (world.main_rel().to_string(), pages)
+            }
+            DocBackend::Latex(world) => (world.main_rel().to_string(), world.compile_pages(None)?),
+        };
 
         Ok(StateResponse {
-            file: Some(world.main_rel().to_string()),
+            file: Some(file),
             can_undo: !self.undo.is_empty(),
             pages,
         })
@@ -120,32 +140,55 @@ impl AppState {
         req: EditRequest,
         link_edit: Option<EditRequest>,
     ) -> Result<StateResponse, String> {
-        let world = self
-            .world
+        let backend = self
+            .backend
             .as_mut()
             .ok_or_else(|| "no file open".to_string())?;
-        let path = world.resolve_path(&req.file)?;
-        if path.extension().and_then(|e| e.to_str()) != Some("typ") {
-            return Err("only .typ files can be edited".into());
+        if let Some(ref extra) = link_edit
+            && extra.file != req.file
+        {
+            return Err("linked edit must target the same file".into());
         }
-        let old = fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", req.file))?;
-        let patched = if let Some(extra) = link_edit {
-            if extra.file != req.file {
-                return Err("linked edit must target the same file".into());
-            }
-            apply_edits(&old, &[req, extra])?
-        } else {
-            apply_edits(&old, &[req])?
-        };
 
-        // Dry-run compile in memory before touching disk.
-        world.set_override(&path, patched.clone());
-        if let Err(errs) = world.compile() {
-            world.clear_override(&path);
-            return Err(format!("edit broke compilation:\n{}", errs.join("\n")));
-        }
-        world.clear_override(&path);
+        let (path, old, patched) = match backend {
+            DocBackend::Typst(world) => {
+                let path = world.resolve_path(&req.file)?;
+                if path.extension().and_then(|e| e.to_str()) != Some("typ") {
+                    return Err("only .typ files can be edited".into());
+                }
+                let old = fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", req.file))?;
+                let patched = if let Some(extra) = link_edit {
+                    apply_edits(&old, &[req, extra])?
+                } else {
+                    apply_edits(&old, &[req])?
+                };
+                world.set_override(&path, patched.clone());
+                if let Err(errs) = world.compile() {
+                    world.clear_override(&path);
+                    return Err(format!("edit broke compilation:\n{}", errs.join("\n")));
+                }
+                world.clear_override(&path);
+                (path, old, patched)
+            }
+            DocBackend::Latex(world) => {
+                let path = world.resolve_path(&req.file)?;
+                if path.extension().and_then(|e| e.to_str()) != Some("tex") {
+                    return Err("only .tex files can be edited".into());
+                }
+                let old = fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", req.file))?;
+                let patched = if let Some(extra) = link_edit {
+                    apply_latex_edits(&old, &[req, extra])?
+                } else {
+                    apply_latex_edits(&old, &[req])?
+                };
+                world
+                    .compile_pages(Some(&patched))
+                    .map_err(|e| format!("edit broke compilation:\n{e}"))?;
+                (path, old, patched)
+            }
+        };
 
         if self.backed_up.insert(path.clone()) {
             let mut bak = path.clone().into_os_string();
@@ -172,13 +215,18 @@ impl AppState {
     }
 
     pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
-        let world = self
-            .world
-            .as_ref()
-            .ok_or_else(|| "no file open".to_string())?;
-        let doc = world.compile().map_err(|e| e.join("\n"))?;
-        typst_pdf::pdf(&doc, &PdfOptions::default())
-            .map_err(|errs| errs.into_iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("\n"))
+        match self.backend.as_ref().ok_or_else(|| "no file open".to_string())? {
+            DocBackend::Typst(world) => {
+                let doc = world.compile().map_err(|e| e.join("\n"))?;
+                typst_pdf::pdf(&doc, &PdfOptions::default()).map_err(|errs| {
+                    errs.into_iter()
+                        .map(|d| d.message.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+            }
+            DocBackend::Latex(world) => world.export_pdf(),
+        }
     }
 }
 
@@ -322,8 +370,10 @@ fn handle_request(
         }
         (Method::Post, "/api/open") => {
             let picked = rfd::FileDialog::new()
-                .set_title("Open Typst Document")
-                .add_filter("Typst files", &["typ"])
+                .set_title("Open Typst or LaTeX Document")
+                .add_filter("Typst & LaTeX", &["typ", "tex"])
+                .add_filter("Typst", &["typ"])
+                .add_filter("LaTeX", &["tex"])
                 .pick_file();
             let Some(path) = picked else {
                 return json_response(200, serde_json::json!({ "cancelled": true }).to_string());
