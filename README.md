@@ -4,11 +4,19 @@ Minimal local visual click-to-edit editor for `.typ` files (Typst 0.15.1).
 
 ## Run
 
+**No-code (double-click / launcher):**
+
 ```bash
-cargo run -- path/to/file.typ --port 7878
+./target/debug/typst-edit
 ```
 
-Open `http://127.0.0.1:7878`, click any highlighted text to edit inline, and save (`Ctrl+Enter` or **Save & Recompile**).
+Opens your browser automatically — click **Open .typ File…** to pick a file using the native OS file picker.
+
+**With a file path:**
+
+```bash
+cargo run -- path/to/file.typ --port 7878 --no-open
+```
 
 ## What It Does
 

@@ -62,7 +62,27 @@
     button:disabled { opacity: 0.4; cursor: not-allowed; }
     .btn-primary { background: var(--accent); border-color: var(--accent); }
     .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+    a.btn.disabled { opacity: 0.4; pointer-events: none; }
     #zoom-label { font-size: 13px; min-width: 44px; text-align: center; }
+
+    #empty-state {
+      max-width: 460px;
+      margin: 12vh auto 0;
+      background: #fff;
+      border-radius: 14px;
+      padding: 36px 32px;
+      text-align: center;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
+    }
+    #empty-state h2 { margin: 0 0 8px; font-size: 20px; }
+    #empty-state p { margin: 0 0 20px; color: #475569; font-size: 14px; line-height: 1.5; }
+    #empty-state button {
+      font-size: 15px;
+      padding: 10px 20px;
+      color: #fff;
+      background: var(--accent);
+      border-color: var(--accent);
+    }
 
     #toast {
       position: fixed;
@@ -202,14 +222,15 @@
 <body>
   <header>
     <span class="brand">typst-edit</span>
-    <span class="file" id="file-label">loading…</span>
+    <span class="file" id="file-label">No file open</span>
+    <button id="open-btn">Open File…</button>
     <span class="spacer"></span>
     <span class="hint">Click text to edit · Ctrl+Enter to save</span>
     <button id="zoom-out" title="Zoom out">−</button>
     <span id="zoom-label">135%</span>
     <button id="zoom-in" title="Zoom in">+</button>
     <button id="undo-btn" disabled>Undo</button>
-    <a class="btn btn-primary" href="/api/pdf">Download PDF</a>
+    <a class="btn btn-primary disabled" id="pdf-btn" href="/api/pdf">Download PDF</a>
   </header>
 
   <div id="toast"></div>
@@ -257,14 +278,27 @@
 
     function render() {
       if (!state) return;
-      $('file-label').textContent = state.file;
+      $('file-label').textContent = state.file || 'No file open';
       $('undo-btn').disabled = !state.can_undo;
+      $('pdf-btn').classList.toggle('disabled', !state.file);
       $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
 
       blobUrls.forEach((u) => URL.revokeObjectURL(u));
       blobUrls = [];
       const main = $('pages');
       main.innerHTML = '';
+
+      if (!state.file) {
+        const card = document.createElement('div');
+        card.id = 'empty-state';
+        card.innerHTML = '<h2>Open a Typst document</h2><p>Pick a <code>.typ</code> file to preview and click any text or link directly to edit — no coding required.</p>';
+        const btn = document.createElement('button');
+        btn.textContent = 'Open .typ File…';
+        btn.addEventListener('click', openFile);
+        card.appendChild(btn);
+        main.appendChild(card);
+        return;
+      }
 
       for (const page of state.pages) {
         const pxW = page.width * zoom;
@@ -411,6 +445,27 @@
       render();
     }
 
+    async function openFile() {
+      try {
+        const res = await fetch('/api/open', {
+          method: 'POST',
+          headers: { 'X-Typst-Edit': '1' },
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || 'Failed to open file');
+          return;
+        }
+        if (data.cancelled) return;
+        closeEditor();
+        state = data;
+        render();
+      } catch (err) {
+        showToast(`Network error: ${err}`);
+      }
+    }
+
+    $('open-btn').addEventListener('click', openFile);
     $('zoom-in').addEventListener('click', () => { zoom = Math.min(2.5, zoom + 0.15); render(); });
     $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, zoom - 0.15); render(); });
     $('pop-cancel').addEventListener('click', closeEditor);

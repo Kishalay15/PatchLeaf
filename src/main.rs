@@ -32,29 +32,52 @@ pub struct PagePayload {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StateResponse {
-    pub file: String,
+    pub file: Option<String>,
     pub can_undo: bool,
     pub pages: Vec<PagePayload>,
 }
 
 pub struct AppState {
-    world: LocalWorld,
+    world: Option<LocalWorld>,
     undo: Vec<(PathBuf, String)>,
     backed_up: HashSet<PathBuf>,
 }
 
 impl AppState {
+    pub fn empty() -> Self {
+        Self {
+            world: None,
+            undo: Vec::new(),
+            backed_up: HashSet::new(),
+        }
+    }
+
     pub fn new(main_path: PathBuf) -> Result<Self, String> {
         Ok(Self {
-            world: LocalWorld::new(main_path)?,
+            world: Some(LocalWorld::new(main_path)?),
             undo: Vec::new(),
             backed_up: HashSet::new(),
         })
     }
 
+    pub fn open_file(&mut self, main_path: PathBuf) -> Result<StateResponse, String> {
+        let world = LocalWorld::new(main_path)?;
+        self.world = Some(world);
+        self.undo.clear();
+        self.backed_up.clear();
+        self.state()
+    }
+
     pub fn state(&self) -> Result<StateResponse, String> {
-        let doc = self.world.compile().map_err(|e| e.join("\n"))?;
-        let mut all_regions = extract_edit_regions(&doc, &self.world);
+        let Some(world) = self.world.as_ref() else {
+            return Ok(StateResponse {
+                file: None,
+                can_undo: false,
+                pages: Vec::new(),
+            });
+        };
+        let doc = world.compile().map_err(|e| e.join("\n"))?;
+        let mut all_regions = extract_edit_regions(&doc, world);
         let svg_opts = SvgOptions::default();
 
         let pages = doc
@@ -82,7 +105,7 @@ impl AppState {
             .collect();
 
         Ok(StateResponse {
-            file: self.world.main_rel().to_string(),
+            file: Some(world.main_rel().to_string()),
             can_undo: !self.undo.is_empty(),
             pages,
         })
@@ -97,7 +120,11 @@ impl AppState {
         req: EditRequest,
         link_edit: Option<EditRequest>,
     ) -> Result<StateResponse, String> {
-        let path = self.world.resolve_path(&req.file)?;
+        let world = self
+            .world
+            .as_mut()
+            .ok_or_else(|| "no file open".to_string())?;
+        let path = world.resolve_path(&req.file)?;
         if path.extension().and_then(|e| e.to_str()) != Some("typ") {
             return Err("only .typ files can be edited".into());
         }
@@ -113,12 +140,12 @@ impl AppState {
         };
 
         // Dry-run compile in memory before touching disk.
-        self.world.set_override(&path, patched.clone());
-        if let Err(errs) = self.world.compile() {
-            self.world.clear_override(&path);
+        world.set_override(&path, patched.clone());
+        if let Err(errs) = world.compile() {
+            world.clear_override(&path);
             return Err(format!("edit broke compilation:\n{}", errs.join("\n")));
         }
-        self.world.clear_override(&path);
+        world.clear_override(&path);
 
         if self.backed_up.insert(path.clone()) {
             let mut bak = path.clone().into_os_string();
@@ -145,7 +172,11 @@ impl AppState {
     }
 
     pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
-        let doc = self.world.compile().map_err(|e| e.join("\n"))?;
+        let world = self
+            .world
+            .as_ref()
+            .ok_or_else(|| "no file open".to_string())?;
+        let doc = world.compile().map_err(|e| e.join("\n"))?;
         typst_pdf::pdf(&doc, &PdfOptions::default())
             .map_err(|errs| errs.into_iter().map(|d| d.message.to_string()).collect::<Vec<_>>().join("\n"))
     }
@@ -170,22 +201,23 @@ fn err_response(status: u16, msg: String) -> Response<std::io::Cursor<Vec<u8>>> 
     json_response(status, serde_json::json!({ "error": msg }).to_string())
 }
 
-fn parse_args() -> Result<(PathBuf, u16), String> {
+fn parse_args() -> Result<(Option<PathBuf>, u16, bool), String> {
     let mut args = std::env::args().skip(1);
     let mut file: Option<PathBuf> = None;
-    let mut port: u16 = 7878;
+    let mut port: u16 = 0;
+    let mut no_open = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--port" => {
                 let val = args.next().ok_or("--port requires a number")?;
                 port = val.parse().map_err(|_| format!("invalid port: {val}"))?;
             }
+            "--no-open" => no_open = true,
             _ if file.is_none() => file = Some(PathBuf::from(arg)),
             other => return Err(format!("unexpected argument: {other}")),
         }
     }
-    let file = file.ok_or("usage: typst-edit <file.typ> [--port 7878]")?;
-    Ok((file, port))
+    Ok((file, port, no_open))
 }
 
 fn header_val<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
@@ -288,6 +320,19 @@ fn handle_request(
                 Err(e) => err_response(400, e),
             }
         }
+        (Method::Post, "/api/open") => {
+            let picked = rfd::FileDialog::new()
+                .set_title("Open Typst Document")
+                .add_filter("Typst files", &["typ"])
+                .pick_file();
+            let Some(path) = picked else {
+                return json_response(200, serde_json::json!({ "cancelled": true }).to_string());
+            };
+            match app.open_file(path) {
+                Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
+                Err(e) => err_response(400, e),
+            }
+        }
         (Method::Post, "/api/undo") => match app.undo() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
             Err(e) => err_response(400, e),
@@ -309,19 +354,19 @@ fn handle_request(
 }
 
 fn main() {
-    let (file, port) = match parse_args() {
+    let (file, port, no_open) = match parse_args() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
     };
-    let mut app = match AppState::new(file) {
-        Ok(a) => a,
-        Err(e) => {
+    let mut app = match file {
+        Some(path) => AppState::new(path).unwrap_or_else(|e| {
             eprintln!("error: {e}");
             std::process::exit(1);
-        }
+        }),
+        None => AppState::empty(),
     };
     let addr = format!("127.0.0.1:{port}");
     let server = Server::http(&addr).unwrap_or_else(|e| {
@@ -329,7 +374,11 @@ fn main() {
         std::process::exit(1);
     });
     let bound_port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(port);
-    println!("typst-edit running at http://127.0.0.1:{bound_port}");
+    let url = format!("http://127.0.0.1:{bound_port}");
+    println!("typst-edit running at {url}");
+    if !no_open {
+        let _ = webbrowser::open(&url);
+    }
     for mut req in server.incoming_requests() {
         let resp = handle_request(&mut app, &mut req, bound_port);
         let _ = req.respond(resp);
@@ -474,5 +523,21 @@ mod tests {
         assert!(check_request_guards(Some("127.0.0.1:7878"), Some("http://evil.com"), None, Some("1"), "POST", 7878).is_err());
         assert!(check_request_guards(Some("127.0.0.1:7878"), None, Some("cross-site"), Some("1"), "POST", 7878).is_err());
         assert!(check_request_guards(Some("127.0.0.1:7878"), None, None, None, "POST", 7878).is_err());
+    }
+
+    #[test]
+    fn app_starts_empty_and_opens_file() {
+        let (dir, file) = tmp_doc("open_file", "Hello empty");
+        let mut app = AppState::empty();
+        let st = app.state().unwrap();
+        assert!(st.file.is_none());
+        assert!(st.pages.is_empty());
+        assert!(app.export_pdf().is_err());
+
+        let opened = app.open_file(file).unwrap();
+        assert_eq!(opened.file.as_deref(), Some("doc.typ"));
+        assert_eq!(opened.pages.len(), 1);
+        assert!(!opened.can_undo);
+        let _ = fs::remove_dir_all(dir);
     }
 }
