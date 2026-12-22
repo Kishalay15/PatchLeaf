@@ -23,6 +23,14 @@ pub struct Rect {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct LinkTarget {
+    pub start: usize,
+    pub end: usize,
+    pub raw: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct EditRegion {
     pub id: String,
     pub page: usize,
@@ -33,6 +41,8 @@ pub struct EditRegion {
     pub raw: String,
     pub text: String,
     pub rects: Vec<Rect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkTarget>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,6 +68,7 @@ struct RegionAccum {
     raw: String,
     text: String,
     rects: Vec<Rect>,
+    link: Option<LinkTarget>,
 }
 
 pub fn extract_edit_regions(doc: &PagedDocument, world: &LocalWorld) -> Vec<EditRegion> {
@@ -77,6 +88,7 @@ pub fn extract_edit_regions(doc: &PagedDocument, world: &LocalWorld) -> Vec<Edit
             raw: v.raw,
             text: v.text,
             rects: v.rects,
+            link: v.link,
         })
         .collect()
 }
@@ -137,7 +149,8 @@ fn collect_text_runs(
         } else {
             ""
         };
-        let Some((file, start, end, kind, raw, display)) = classify_span(span, run_text, world)
+        let Some((file, start, end, kind, raw, display, link)) =
+            classify_span(span, run_text, world)
         else {
             continue;
         };
@@ -160,6 +173,7 @@ fn collect_text_runs(
             raw,
             text: display,
             rects: Vec::new(),
+            link,
         });
         merge_line_rect(&mut entry.rects, rect);
     }
@@ -189,31 +203,56 @@ fn classify_span(
     span: Span,
     run_text: &str,
     world: &LocalWorld,
-) -> Option<(String, usize, usize, SpanKind, String, String)> {
+) -> Option<(String, usize, usize, SpanKind, String, String, Option<LinkTarget>)> {
     let file_id: FileId = span.id()?;
     let src = world.source(file_id).ok()?;
     let node = src.find(span)?;
     let range = node.range();
     let raw = src.text().get(range.clone())?.to_string();
     let file = world.rel_path(file_id);
+    let link = find_enclosing_link_target(&node, src.text());
 
     match node.kind() {
-        SyntaxKind::Text => Some((file, range.start, range.end, SpanKind::MarkupText, raw.clone(), raw)),
+        SyntaxKind::Text => Some((file, range.start, range.end, SpanKind::MarkupText, raw.clone(), raw, link)),
         SyntaxKind::Str => match unescape_typst_str(&raw) {
-            Some(s) => Some((file, range.start, range.end, SpanKind::StringLiteral, raw, s)),
-            None => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw)),
+            Some(s) => Some((file, range.start, range.end, SpanKind::StringLiteral, raw, s, link)),
+            None => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw, link)),
         },
         SyntaxKind::FuncCall if !run_text.is_empty() => {
             if let Some((s, e, sraw, unesc)) = find_unique_str_arg(&node, src.text(), run_text)
                 .or_else(|| find_caller_str_arg(&node, src.root(), src.text(), run_text))
             {
-                Some((file, s, e, SpanKind::StringLiteral, sraw, unesc))
+                Some((file, s, e, SpanKind::StringLiteral, sraw, unesc, link))
             } else {
-                Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw))
+                Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw, link))
             }
         }
-        _ => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw)),
+        _ => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw, link)),
     }
+}
+
+fn find_enclosing_link_target(node: &LinkedNode<'_>, src_text: &str) -> Option<LinkTarget> {
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        if p.kind() == SyntaxKind::FuncCall
+            && let Some(callee) = p.children().next()
+            && src_text.get(callee.range()) == Some("link")
+            && let Some(args) = p.children().find(|c| c.kind() == SyntaxKind::Args)
+            && let Some(str_node) = args.children().find(|c| c.kind() == SyntaxKind::Str)
+        {
+            let r = str_node.range();
+            let raw = src_text.get(r.clone())?.to_string();
+            let url = unescape_typst_str(&raw)?;
+            return Some(LinkTarget {
+                start: r.start,
+                end: r.end,
+                raw,
+                url,
+            });
+        }
+        cur = p.parent();
+    }
+    None
 }
 
 /// If a FuncCall has exactly one literal string argument whose unescaped value
@@ -421,7 +460,33 @@ fn node_matches_kind(src: &str, start: usize, end: usize, kind: SpanKind) -> boo
     }
 }
 
+pub fn apply_edits(src: &str, reqs: &[EditRequest]) -> Result<String, String> {
+    let mut ordered: Vec<&EditRequest> = reqs.iter().collect();
+    ordered.sort_by_key(|r| std::cmp::Reverse(r.start));
+    for pair in ordered.windows(2) {
+        if pair[0].start < pair[1].end {
+            return Err("overlapping edit ranges".into());
+        }
+    }
+    // Validate every edit against the original source AST before splicing.
+    let mut replacements: Vec<(usize, usize, String)> = Vec::with_capacity(ordered.len());
+    for req in ordered {
+        let repl = validate_and_format_edit(src, req)?;
+        replacements.push((req.start, req.end, repl));
+    }
+    let mut out = src.to_string();
+    for (start, end, repl) in replacements {
+        out.replace_range(start..end, &repl);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
 pub fn apply_edit(src: &str, req: &EditRequest) -> Result<String, String> {
+    apply_edits(src, std::slice::from_ref(req))
+}
+
+fn validate_and_format_edit(src: &str, req: &EditRequest) -> Result<String, String> {
     if req.kind == SpanKind::Locked {
         return Err("computed text is locked and cannot be edited directly".into());
     }
@@ -438,16 +503,11 @@ pub fn apply_edit(src: &str, req: &EditRequest) -> Result<String, String> {
     if !node_matches_kind(src, req.start, req.end, req.kind) {
         return Err("edit range does not match declared syntax node kind".into());
     }
-    let replacement = match req.kind {
+    Ok(match req.kind {
         SpanKind::StringLiteral => escape_typst_str(&req.new_text),
         SpanKind::MarkupText => escape_typst_text(&req.new_text),
         SpanKind::Locked => unreachable!(),
-    };
-    let mut out = String::with_capacity(src.len() + replacement.len());
-    out.push_str(&src[..req.start]);
-    out.push_str(&replacement);
-    out.push_str(&src[req.end..]);
-    Ok(out)
+    })
 }
 
 #[cfg(test)]
@@ -669,6 +729,49 @@ mod tests {
         )
         .unwrap();
         assert!(patched.contains("#r-section(\"Selected Projects\")"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extracts_and_edits_link_label_and_url() {
+        let src = r#"See #link("https://old.example.com/")[(Try it here)] now."#;
+        let (dir, world, doc) = compile_sample("link_edit", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.text == "(Try it here)")
+            .expect("expected link label region");
+        assert_eq!(hit.kind, SpanKind::MarkupText);
+        let link = hit.link.as_ref().expect("expected attached LinkTarget");
+        assert_eq!(link.url, "https://old.example.com/");
+        assert_eq!(link.raw, "\"https://old.example.com/\"");
+
+        let patched = apply_edits(
+            src,
+            &[
+                EditRequest {
+                    file: hit.file.clone(),
+                    start: hit.start,
+                    end: hit.end,
+                    kind: hit.kind,
+                    expected_old: hit.raw.clone(),
+                    new_text: "(Live Demo)".into(),
+                },
+                EditRequest {
+                    file: hit.file.clone(),
+                    start: link.start,
+                    end: link.end,
+                    kind: SpanKind::StringLiteral,
+                    expected_old: link.raw.clone(),
+                    new_text: "https://new.example.com/".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            patched,
+            r#"See #link("https://new.example.com/")[(Live Demo)] now."#
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

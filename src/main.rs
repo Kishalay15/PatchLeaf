@@ -1,8 +1,16 @@
 mod spans;
 mod world;
 
-use serde::Serialize;
-use spans::{EditRegion, EditRequest, apply_edit, extract_edit_regions};
+use serde::{Deserialize, Serialize};
+use spans::{EditRegion, EditRequest, apply_edits, extract_edit_regions};
+
+#[derive(Debug, Clone, Deserialize)]
+struct EditPayload {
+    #[serde(flatten)]
+    edit: EditRequest,
+    #[serde(default)]
+    link_edit: Option<EditRequest>,
+}
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
@@ -81,13 +89,28 @@ impl AppState {
     }
 
     pub fn edit(&mut self, req: EditRequest) -> Result<StateResponse, String> {
+        self.edit_pair(req, None)
+    }
+
+    pub fn edit_pair(
+        &mut self,
+        req: EditRequest,
+        link_edit: Option<EditRequest>,
+    ) -> Result<StateResponse, String> {
         let path = self.world.resolve_path(&req.file)?;
         if path.extension().and_then(|e| e.to_str()) != Some("typ") {
             return Err("only .typ files can be edited".into());
         }
         let old = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", req.file))?;
-        let patched = apply_edit(&old, &req)?;
+        let patched = if let Some(extra) = link_edit {
+            if extra.file != req.file {
+                return Err("linked edit must target the same file".into());
+            }
+            apply_edits(&old, &[req, extra])?
+        } else {
+            apply_edits(&old, &[req])?
+        };
 
         // Dry-run compile in memory before touching disk.
         self.world.set_override(&path, patched.clone());
@@ -256,11 +279,11 @@ fn handle_request(
             if body.len() as u64 > MAX_BODY {
                 return err_response(413, "request body too large".into());
             }
-            let edit_req: EditRequest = match serde_json::from_str(&body) {
+            let payload: EditPayload = match serde_json::from_str(&body) {
                 Ok(v) => v,
                 Err(e) => return err_response(400, format!("invalid json: {e}")),
             };
-            match app.edit(edit_req) {
+            match app.edit_pair(payload.edit, payload.link_edit) {
                 Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
                 Err(e) => err_response(400, e),
             }

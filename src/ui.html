@@ -157,9 +157,28 @@
       border-radius: 6px;
       resize: vertical;
     }
-    #pop-input:focus {
+    #pop-input:focus, #pop-url:focus {
       outline: 2px solid var(--accent-soft);
       border-color: var(--accent);
+    }
+    #pop-url-wrap {
+      display: none;
+      margin-top: 8px;
+    }
+    #pop-url-wrap label {
+      display: block;
+      font-size: 11px;
+      color: #475569;
+      margin-bottom: 4px;
+      font-family: ui-monospace, monospace;
+    }
+    #pop-url {
+      width: 100%;
+      padding: 7px 8px;
+      font-family: ui-monospace, monospace;
+      font-size: 13px;
+      border: 1px solid #94a3b8;
+      border-radius: 6px;
     }
     .pop-actions {
       display: flex;
@@ -202,6 +221,10 @@
       <span id="pop-loc"></span>
     </div>
     <textarea id="pop-input"></textarea>
+    <div id="pop-url-wrap">
+      <label for="pop-url">Link URL</label>
+      <input id="pop-url" type="text" placeholder="https://..." />
+    </div>
     <div class="pop-actions">
       <button id="pop-cancel" type="button">Cancel (Esc)</button>
       <button id="pop-save" class="save" type="button">Save &amp; Recompile</button>
@@ -299,6 +322,16 @@
       $('pop-loc').textContent = `${region.file} [${region.start}..${region.end}]`;
       const input = $('pop-input');
       input.value = region.text;
+      const urlWrap = $('pop-url-wrap');
+      const urlInput = $('pop-url');
+      if (region.link) {
+        urlWrap.style.display = 'block';
+        urlInput.value = region.link.url;
+        $('pop-kind').textContent = 'Link text & URL';
+      } else {
+        urlWrap.style.display = 'none';
+        urlInput.value = '';
+      }
       pop.style.display = 'block';
 
       const rect = anchorEl.getBoundingClientRect();
@@ -323,20 +356,33 @@
       const btn = $('pop-save');
       btn.disabled = true;
       try {
+        const newText = $('pop-input').value;
+        const link = activeRegion.link;
+        const body = {
+          file: activeRegion.file,
+          start: activeRegion.start,
+          end: activeRegion.end,
+          kind: activeRegion.kind,
+          expected_old: activeRegion.raw,
+          new_text: newText,
+        };
+        if (link && $('pop-url').value !== link.url) {
+          body.link_edit = {
+            file: activeRegion.file,
+            start: link.start,
+            end: link.end,
+            kind: 'StringLiteral',
+            expected_old: link.raw,
+            new_text: $('pop-url').value,
+          };
+        }
         const res = await fetch('/api/edit', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-Typst-Edit': '1',
           },
-          body: JSON.stringify({
-            file: activeRegion.file,
-            start: activeRegion.start,
-            end: activeRegion.end,
-            kind: activeRegion.kind,
-            expected_old: activeRegion.raw,
-            new_text: $('pop-input').value,
-          }),
+          body: JSON.stringify(body),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -372,6 +418,10 @@
     $('pop-input').addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeEditor();
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveEdit();
+    });
+    $('pop-url').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeEditor();
+      if (e.key === 'Enter') saveEdit();
     });
     document.addEventListener('click', (e) => {
       if ($('popover').style.display === 'block' && !$('popover').contains(e.target)) {
