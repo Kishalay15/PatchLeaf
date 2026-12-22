@@ -141,6 +141,9 @@ fn collect_text_runs(
         else {
             continue;
         };
+        if kind == SpanKind::Locked && raw.trim().is_empty() {
+            continue;
+        }
 
         let p0 = Point::new(run_start, -asc).transform(ts);
         let p1 = Point::new(run_end, -desc).transform(ts);

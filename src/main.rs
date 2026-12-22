@@ -5,7 +5,6 @@ use serde::Serialize;
 use spans::{EditRegion, EditRequest, apply_edit, extract_edit_regions};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 use typst_pdf::PdfOptions;
@@ -161,7 +160,7 @@ fn handle_request(app: &mut AppState, req: &mut tiny_http::Request) -> Response<
     match (req.method(), path) {
         (Method::Get, "/") => {
             let header = Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
-            Response::from_data(b"UI pending (Task 4)".to_vec()).with_header(header)
+            Response::from_data(include_str!("ui.html").as_bytes().to_vec()).with_header(header)
         }
         (Method::Get, "/api/state") => match app.state() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),

@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>typst-edit</title>
+  <style>
+    :root {
+      --bg: #e9ecef;
+      --bar: #1e293b;
+      --bar-fg: #f8fafc;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.14);
+      --accent-ring: rgba(37, 99, 235, 0.55);
+      --locked-soft: rgba(100, 116, 139, 0.14);
+      --err-bg: #fef2f2;
+      --err-fg: #991b1b;
+      --err-border: #fca5a5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: #0f172a;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      background: var(--bar);
+      color: var(--bar-fg);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.18);
+      flex-wrap: wrap;
+    }
+    .brand { font-weight: 700; letter-spacing: -0.01em; }
+    .file {
+      font-family: ui-monospace, monospace;
+      font-size: 13px;
+      background: rgba(255,255,255,0.12);
+      padding: 3px 8px;
+      border-radius: 5px;
+    }
+    .spacer { flex: 1; }
+    .hint { font-size: 12px; opacity: 0.78; margin-right: 4px; }
+    button, a.btn {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 11px;
+      border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 6px;
+      background: rgba(255,255,255,0.1);
+      color: var(--bar-fg);
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button:hover:not(:disabled), a.btn:hover { background: rgba(255,255,255,0.2); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); }
+    .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+    #zoom-label { font-size: 13px; min-width: 44px; text-align: center; }
+
+    #toast {
+      position: fixed;
+      top: 58px;
+      right: 16px;
+      z-index: 50;
+      max-width: 440px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--err-border);
+      background: var(--err-bg);
+      color: var(--err-fg);
+      font-size: 13px;
+      white-space: pre-wrap;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.16);
+      display: none;
+    }
+    #toast.ok {
+      background: #f0fdf4;
+      color: #166534;
+      border-color: #86efac;
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      padding: 24px 16px 80px;
+    }
+    .page {
+      position: relative;
+      background: #fff;
+      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.14);
+      line-height: 0;
+    }
+    .page svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      user-select: none;
+      pointer-events: none;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+    }
+    .hit {
+      position: absolute;
+      border-radius: 2px;
+      cursor: text;
+      transition: background 80ms ease;
+    }
+    .hit.locked { cursor: not-allowed; }
+    .hit.hover {
+      background: var(--accent-soft);
+      outline: 1px solid var(--accent-ring);
+    }
+    .hit.locked.hover {
+      background: var(--locked-soft);
+      outline: 1px dashed rgba(100, 116, 139, 0.65);
+    }
+
+    #popover {
+      position: fixed;
+      z-index: 40;
+      width: min(460px, calc(100vw - 24px));
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 12px;
+      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.24);
+      display: none;
+    }
+    .pop-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: #475569;
+      margin-bottom: 6px;
+      font-family: ui-monospace, monospace;
+    }
+    #pop-input {
+      width: 100%;
+      min-height: 76px;
+      padding: 8px;
+      font: inherit;
+      font-size: 14px;
+      line-height: 1.4;
+      border: 1px solid #94a3b8;
+      border-radius: 6px;
+      resize: vertical;
+    }
+    #pop-input:focus {
+      outline: 2px solid var(--accent-soft);
+      border-color: var(--accent);
+    }
+    .pop-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .pop-actions button {
+      color: #0f172a;
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+    }
+    .pop-actions button.save {
+      color: #fff;
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .pop-actions button.save:disabled { opacity: 0.55; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">typst-edit</span>
+    <span class="file" id="file-label">loading…</span>
+    <span class="spacer"></span>
+    <span class="hint">Click text to edit · Ctrl+Enter to save</span>
+    <button id="zoom-out" title="Zoom out">−</button>
+    <span id="zoom-label">135%</span>
+    <button id="zoom-in" title="Zoom in">+</button>
+    <button id="undo-btn" disabled>Undo</button>
+    <a class="btn btn-primary" href="/api/pdf">Download PDF</a>
+  </header>
+
+  <div id="toast"></div>
+  <main id="pages"></main>
+
+  <div id="popover">
+    <div class="pop-meta">
+      <span id="pop-kind"></span>
+      <span id="pop-loc"></span>
+    </div>
+    <textarea id="pop-input"></textarea>
+    <div class="pop-actions">
+      <button id="pop-cancel" type="button">Cancel (Esc)</button>
+      <button id="pop-save" class="save" type="button">Save &amp; Recompile</button>
+    </div>
+  </div>
+
+  <script>
+    let state = null;
+    let zoom = 1.35;
+    let activeRegion = null;
+    let toastTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg, ok = false) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = ok ? 'ok' : '';
+      el.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.display = 'none'; }, ok ? 1800 : 6000);
+    }
+
+    function setActiveHover(id, on) {
+      document.querySelectorAll(`.hit[data-rid="${id}"]`).forEach((el) => {
+        el.classList.toggle('hover', on);
+      });
+    }
+
+    function render() {
+      if (!state) return;
+      $('file-label').textContent = state.file;
+      $('undo-btn').disabled = !state.can_undo;
+      $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
+
+      const main = $('pages');
+      main.innerHTML = '';
+
+      for (const page of state.pages) {
+        const pxW = page.width * zoom;
+        const pxH = page.height * zoom;
+        const card = document.createElement('div');
+        card.className = 'page';
+        card.style.width = `${pxW}px`;
+        card.style.height = `${pxH}px`;
+        card.innerHTML = page.svg;
+
+        const overlay = document.createElement('div');
+        overlay.className = 'overlay';
+
+        for (const r of page.regions) {
+          const locked = r.kind === 'Locked';
+          for (const rect of r.rects) {
+            const hit = document.createElement('div');
+            hit.className = locked ? 'hit locked' : 'hit';
+            hit.dataset.rid = r.id;
+            hit.style.left = `${rect.x * zoom}px`;
+            hit.style.top = `${rect.y * zoom}px`;
+            hit.style.width = `${Math.max(rect.w * zoom, 4)}px`;
+            hit.style.height = `${Math.max(rect.h * zoom, 6)}px`;
+            hit.title = locked
+              ? `Computed/locked (${r.file}:${r.start}..${r.end})`
+              : `Click to edit (${r.kind})`;
+            hit.addEventListener('mouseenter', () => setActiveHover(r.id, true));
+            hit.addEventListener('mouseleave', () => setActiveHover(r.id, false));
+            hit.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (locked) {
+                showToast('Computed text is locked — edit source directly for macros/expressions.');
+                return;
+              }
+              openEditor(r, hit);
+            });
+            overlay.appendChild(hit);
+          }
+        }
+        card.appendChild(overlay);
+        main.appendChild(card);
+      }
+    }
+
+    function openEditor(region, anchorEl) {
+      activeRegion = region;
+      const pop = $('popover');
+      $('pop-kind').textContent = region.kind === 'StringLiteral' ? 'String literal' : 'Text';
+      $('pop-loc').textContent = `${region.file} [${region.start}..${region.end}]`;
+      const input = $('pop-input');
+      input.value = region.text;
+      pop.style.display = 'block';
+
+      const rect = anchorEl.getBoundingClientRect();
+      const popW = pop.offsetWidth;
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+      const top = rect.bottom + 8 + pop.offsetHeight > window.innerHeight
+        ? Math.max(58, rect.top - pop.offsetHeight - 8)
+        : rect.bottom + 8;
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+      input.focus();
+      input.select();
+    }
+
+    function closeEditor() {
+      activeRegion = null;
+      $('popover').style.display = 'none';
+    }
+
+    async function saveEdit() {
+      if (!activeRegion) return;
+      const btn = $('pop-save');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/edit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: activeRegion.file,
+            start: activeRegion.start,
+            end: activeRegion.end,
+            kind: activeRegion.kind,
+            expected_old: activeRegion.raw,
+            new_text: $('pop-input').value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || 'Edit rejected');
+          return;
+        }
+        state = data;
+        closeEditor();
+        render();
+        showToast('Saved & recompiled', true);
+      } catch (err) {
+        showToast(`Network error: ${err}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function loadState() {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Failed to compile document');
+        return;
+      }
+      state = data;
+      render();
+    }
+
+    $('zoom-in').addEventListener('click', () => { zoom = Math.min(2.5, zoom + 0.15); render(); });
+    $('zoom-out').addEventListener('click', () => { zoom = Math.max(0.6, zoom - 0.15); render(); });
+    $('pop-cancel').addEventListener('click', closeEditor);
+    $('pop-save').addEventListener('click', saveEdit);
+    $('pop-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeEditor();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveEdit();
+    });
+    document.addEventListener('click', (e) => {
+      if ($('popover').style.display === 'block' && !$('popover').contains(e.target)) {
+        closeEditor();
+      }
+    });
+    $('undo-btn').addEventListener('click', async () => {
+      const res = await fetch('/api/undo', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.error || 'Undo failed'); return; }
+      state = data;
+      render();
+      showToast('Undone', true);
+    });
+
+    loadState();
+  </script>
+</body>
+</html>
