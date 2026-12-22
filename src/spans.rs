@@ -204,7 +204,9 @@ fn classify_span(
             None => Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw)),
         },
         SyntaxKind::FuncCall if !run_text.is_empty() => {
-            if let Some((s, e, sraw, unesc)) = find_unique_str_arg(&node, src.text(), run_text) {
+            if let Some((s, e, sraw, unesc)) = find_unique_str_arg(&node, src.text(), run_text)
+                .or_else(|| find_caller_str_arg(&node, src.root(), src.text(), run_text))
+            {
                 Some((file, s, e, SpanKind::StringLiteral, sraw, unesc))
             } else {
                 Some((file, range.start, range.end, SpanKind::Locked, raw.clone(), raw))
@@ -242,6 +244,88 @@ fn find_unique_str_arg(
                 return None; // ambiguous
             }
             found = Some((r.start, r.end, sraw.to_string(), unesc));
+        }
+    }
+    found
+}
+
+/// Trace `upper(param)` / `lower(param)` inside `#let fn(param, ...) = ...`
+/// back to a unique matching literal string argument at a call site of `fn(...)`.
+fn find_caller_str_arg(
+    call_node: &LinkedNode<'_>,
+    root: &typst::syntax::SyntaxNode,
+    src_text: &str,
+    rendered: &str,
+) -> Option<(usize, usize, String, String)> {
+    let callee = call_node.children().next()?;
+    let transform = match src_text.get(callee.range())? {
+        "upper" => 1u8,
+        "lower" => 2u8,
+        _ => return None,
+    };
+    let args = call_node
+        .children()
+        .find(|c| c.kind() == SyntaxKind::Args)?;
+    let arg_ident = args.children().find(|c| c.kind() == SyntaxKind::Ident)?;
+    let param_name = src_text.get(arg_ident.range())?;
+
+    // Find enclosing `#let fn_name(...) = ...`
+    let mut cur = call_node.parent();
+    let mut fn_name: Option<&str> = None;
+    while let Some(p) = cur {
+        if p.kind() == SyntaxKind::LetBinding {
+            let mut ch = p.children();
+            if let Some(first) = ch.find(|c| c.kind() == SyntaxKind::Closure) {
+                let name_node = first.children().find(|c| c.kind() == SyntaxKind::Ident)?;
+                let params = first.children().find(|c| c.kind() == SyntaxKind::Params)?;
+                let has_param = params
+                    .children()
+                    .any(|c| c.kind() == SyntaxKind::Ident && src_text.get(c.range()) == Some(param_name));
+                if has_param {
+                    fn_name = src_text.get(name_node.range());
+                    break;
+                }
+            }
+        }
+        cur = p.parent();
+    }
+    let fn_name = fn_name?;
+
+    let mut found: Option<(usize, usize, String, String)> = None;
+    let mut stack = vec![LinkedNode::new(root)];
+    while let Some(n) = stack.pop() {
+        if n.kind() == SyntaxKind::FuncCall
+            && let Some(c) = n.children().next()
+            && src_text.get(c.range()) == Some(fn_name)
+            && let Some(call_args) = n.children().find(|x| x.kind() == SyntaxKind::Args)
+        {
+            for arg in call_args.children() {
+                let str_node = if arg.kind() == SyntaxKind::Str {
+                    Some(arg)
+                } else if arg.kind() == SyntaxKind::Named {
+                    arg.children().find(|x| x.kind() == SyntaxKind::Str)
+                } else {
+                    None
+                };
+                let Some(str_node) = str_node else { continue };
+                let r = str_node.range();
+                let Some(sraw) = src_text.get(r.clone()) else { continue };
+                let Some(unesc) = unescape_typst_str(sraw) else { continue };
+                let matches = match transform {
+                    1 => unesc.to_uppercase() == rendered,
+                    2 => unesc.to_lowercase() == rendered,
+                    _ => false,
+                };
+                if matches {
+                    if found.is_some() {
+                        return None; // ambiguous across call sites
+                    }
+                    found = Some((r.start, r.end, sraw.to_string(), unesc));
+                }
+            }
+        }
+        for ch in n.children() {
+            stack.push(ch);
         }
     }
     found
@@ -553,6 +637,38 @@ mod tests {
         let mut w = world;
         w.set_override(&dir.join("doc.typ"), patched);
         assert!(w.compile().is_ok(), "escaped markup must compile cleanly");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unlocks_upper_section_title_macro_arg() {
+        let src = r#"#let r-section(title, body) = {
+  block[#text(weight: "bold")[#upper(title)]]
+  body
+}
+#r-section("Projects")[Some text]
+#r-section("Education")[More text]"#;
+        let (dir, world, doc) = compile_sample("upper_sec", src);
+        let regions = extract_edit_regions(&doc, &world);
+        let hit = regions
+            .iter()
+            .find(|r| r.text == "Projects")
+            .expect("expected PROJECTS to resolve back to \"Projects\" literal");
+        assert_eq!(hit.kind, SpanKind::StringLiteral);
+        assert_eq!(hit.raw, "\"Projects\"");
+        let patched = apply_edit(
+            src,
+            &EditRequest {
+                file: hit.file.clone(),
+                start: hit.start,
+                end: hit.end,
+                kind: hit.kind,
+                expected_old: hit.raw.clone(),
+                new_text: "Selected Projects".into(),
+            },
+        )
+        .unwrap();
+        assert!(patched.contains("#r-section(\"Selected Projects\")"));
         let _ = fs::remove_dir_all(dir);
     }
 }
