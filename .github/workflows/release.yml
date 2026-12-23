@@ -47,7 +47,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Oldest runner, so the binary works with older glibc versions
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset: patchleaf-linux-x86_64
             bin: patchleaf
