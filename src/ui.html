@@ -10,6 +10,7 @@
     @font-face { font-family: "JetBrains Mono"; font-weight: 400 700; src: url("/jetbrains-mono.woff2") format("woff2"); }
     :root {
       --bg: #ebdbb2;
+      --paper: #fdf8e1;
       --surface: #fbf1c7;
       --surface-subtle: #f2e5bc;
       --surface-hover: #e5d5a7;
@@ -21,7 +22,7 @@
       --primary-hover: #3f4719;
       --primary-soft: #e3e8c5;
       --primary-ink: #3f4719;
-      /* Drawn on white paper, so the same in both modes */
+      /* Drawn on light paper, so the same in both modes */
       --hit-bg: rgba(108, 120, 46, 0.16);
       --hit-ring: #6c782e;
       --locked-bg: rgba(100, 116, 139, 0.12);
@@ -41,6 +42,7 @@
     html.dark {
       color-scheme: dark;
       --bg: #1d2021;
+      --paper: #ffffff;
       --surface: #282828;
       --surface-subtle: #32302f;
       --surface-hover: #3c3836;
@@ -521,10 +523,10 @@
       border-top: 1px solid var(--border);
     }
 
-    /* Paper sheets — always pure white so preview matches PDF */
+    /* Paper tint is preview-only; exported PDFs are unaffected */
     .page {
       position: relative;
-      background: #ffffff;
+      background: var(--paper);
       box-shadow: var(--paper-shadow);
       line-height: 0;
     }

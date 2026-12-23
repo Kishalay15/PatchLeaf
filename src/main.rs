@@ -89,7 +89,14 @@ fn typst_pages(world: &LocalWorld) -> Result<Vec<PagePayload>, String> {
         .map(|page| PagePayload {
             width: page.frame.width().to_pt(),
             height: page.frame.height().to_pt(),
-            svg: typst_svg::svg(page, &svg_opts),
+            // Unset page fill stays transparent, like PDF export, so the UI paper shows
+            svg: typst_svg::svg(
+                &typst_layout::Page {
+                    fill: typst::foundations::Smart::Custom(page.fill_or_transparent()),
+                    ..page.clone()
+                },
+                &svg_opts,
+            ),
             regions: Vec::new(),
         })
         .collect();
@@ -988,6 +995,17 @@ mod tests {
         assert!(!dir.join("doc.typ.bak").exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preview_has_no_background_unless_document_sets_one() {
+        for (source, filled) in [("Hello", false), ("#set page(fill: rgb(\"#123456\"))\nHello", true)] {
+            let (dir, file) = tmp_doc("fill", source);
+            let svg = AppState::new(file).unwrap().state().unwrap().pages.remove(0).svg;
+            assert!(!svg.contains("#ffffff"));
+            assert_eq!(svg.contains("#123456"), filled);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[cfg(unix)]

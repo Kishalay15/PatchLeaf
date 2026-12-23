@@ -14,7 +14,7 @@
 
 - Light: canvas `#ebdbb2`, surface `#fbf1c7`, ink `#3c3836`, primary `#6c782e`.
 - Dark: canvas `#1d2021`, surface `#282828`, ink `#ebdbb2`, primary `#a9b665`.
-- Paper is `#FFFFFF` in both modes. The light mockups show cream paper; the written spec wins because the preview must match the PDF.
+- Paper is off-white cream `#fdf8e1` in light mode and `#FFFFFF` in dark mode (user decision, matching the mockups). Preview only; the exported PDF is unchanged.
 - Pixelify Sans for headings, buttons, badges and labels; JetBrains Mono for everything else.
 - Radii 2px (controls) and 4px (cards); file pill and success toast stay fully rounded.
 - No network requests from the UI.
