@@ -1,6 +1,6 @@
 # Add and remove resume items
 
-**Status:** draft, awaiting approval. Ships after v0.2.2, never in it.
+**Status:** approved 2026-12-23, with the page warning before saving and Remove included. Ships in v0.2.3.
 
 ## Why
 
@@ -10,7 +10,8 @@ project or bullet has to open the source, which the app exists to avoid.
 ## Goals
 
 - Add an item below the clicked one: a bullet, or a whole entry (job, project, degree).
-- Remove a bullet or entry (proposed by Claude, not yet confirmed).
+- Remove a bullet or entry.
+- Warn before saving when an addition makes the document longer by a page.
 - Work in every section, for Typst and LaTeX, without per-section code.
 - New items match their neighbours' formatting.
 
