@@ -36,10 +36,8 @@ jobs:
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
 
-      - uses: teatimeguest/setup-texlive-action@v3
+      - uses: r-lib/actions/setup-tinytex@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
         if: runner.os == 'Windows'
-        with:
-          packages: scheme-basic
       - name: Test Windows TeX project paths
         if: runner.os == 'Windows'
         run: cargo test --locked --bin patchleaf latex_nested_package_in_spaced_project
