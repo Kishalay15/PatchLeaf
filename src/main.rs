@@ -182,8 +182,12 @@ impl AppState {
     fn pick_image(&mut self, src: PathBuf) -> Result<(String, Option<u64>), String> {
         self.pending_image = None;
         let root = self.root_dir().ok_or("no file open")?;
-        if let Ok(rel) = src.strip_prefix(root) {
-            return Ok((rel.to_string_lossy().into_owned(), None));
+        // root is canonical, so src must be too (symlinks, Windows `\\?\` prefix)
+        if let Ok(real) = fs::canonicalize(&src)
+            && let Ok(rel) = real.strip_prefix(root)
+        {
+            let parts: Vec<_> = rel.iter().map(|p| p.to_string_lossy()).collect();
+            return Ok((parts.join("/"), None));
         }
         let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid image name")?;
         let ext = src.extension().and_then(|x| x.to_str()).unwrap_or_default();
@@ -956,6 +960,21 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "External");
         assert!(!dir.join("doc.typ.bak").exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_beside_symlinked_document_is_not_imported() {
+        let (dir, _) = tmp_doc("symlink", "Hello");
+        fs::create_dir(dir.join("images")).unwrap();
+        fs::write(dir.join("images/logo.svg"), "<svg/>").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let link = other.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let mut app = AppState::new(link.join("doc.typ")).unwrap();
+        let picked = app.pick_image(link.join("images/logo.svg")).unwrap();
+        assert_eq!(picked, ("images/logo.svg".into(), None));
         fs::remove_dir_all(dir).unwrap();
     }
 
