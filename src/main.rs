@@ -454,11 +454,13 @@ fn publish(
             .prefix(".patchleaf-recovery-")
             .tempdir_in(path.parent().unwrap())?;
         let old = backup.path().join("previous");
+        // ReplaceFileW opens the replacement without sharing, so close our handle first
+        let next = next.into_temp_path();
         // SAFETY: all paths are NUL terminated and alive for the duration of the call.
         let ok = unsafe {
             ReplaceFileW(
                 wide(path).as_ptr(),
-                wide(next.path()).as_ptr(),
+                wide(&next).as_ptr(),
                 wide(&old).as_ptr(),
                 0,
                 std::ptr::null(),
@@ -963,6 +965,8 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    // Windows refuses to rename over a file we hold open, so this race is unix only
+    #[cfg(unix)]
     #[test]
     fn safety_last_instant_external_change_survives_replacement() {
         let (dir, file) = tmp_doc("racing", "Original");
