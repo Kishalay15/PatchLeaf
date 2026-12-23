@@ -35,9 +35,9 @@
 - `items::apply(src: &str, tex: bool, req: &ItemRequest) -> Result<String, String>`
 - `ItemRequest { file, at, kind, op: Op::{Add, Remove}, expected: String, fields: Vec<String>, max_pages: Option<usize> }`
 
-- [ ] Write failing tests: bullets (Typst list, Typst helper array, LaTeX), projects, education and jobs in both formats, and the Review Focus cases
-- [ ] Implement until they pass
-- [ ] Run every item of the four real resumes (scratch copies) through add and remove, and compile each result
+- [x] Write failing tests: bullets (Typst list, Typst helper array, LaTeX), projects, education and jobs in both formats, and the Review Focus cases
+- [x] Implement until they pass
+- [x] Run every item of the four real resumes (scratch copies) through add and remove, and compile each result
 
 ### Task 2: Server
 
@@ -46,8 +46,8 @@
 - `POST /api/items` with `{file, at}` returns `{items}`. `POST /api/item` with `ItemRequest` returns the usual state, or 409 with `{error, pages}` when the result has more than `max_pages` pages. Both need `X-Document`.
 - Move the shared read, dry-run, save and undo steps of `edit_pair` into one helper used by both.
 
-- [ ] Failing test: adding past `max_pages` leaves the file alone, saving without the limit works, undo restores it, stale `expected` is refused
-- [ ] Implement, run the full suite
+- [x] Failing test: adding past `max_pages` leaves the file alone, saving without the limit works, undo restores it, stale `expected` is refused
+- [x] Implement, run the full suite
 
 ### Task 3: Popup
 
@@ -55,5 +55,5 @@
 
 - Buttons under the text box for each available action. Add shows one box per field. Remove shows the text that will go. A longer document asks first: "Save Anyway" or "Cancel".
 
-- [ ] Implement, then drive it in Firefox: add a bullet, add a project, page warning, remove, undo
+- [x] Implement, then drive it in Firefox: add a bullet, add a project, page warning, remove, undo
 - [ ] Commit, push, release v0.2.3

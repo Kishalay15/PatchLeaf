@@ -1,3 +1,4 @@
+mod items;
 mod latex;
 mod spans;
 mod world;
@@ -26,6 +27,12 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 use world::LocalWorld;
 
+#[derive(Debug, Deserialize)]
+struct ItemQuery {
+    file: String,
+    at: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PagePayload {
     pub width: f64,
@@ -49,6 +56,8 @@ enum DocBackend {
     Latex(LatexWorld),
 }
 
+/// Marks a refused save whose result has more pages than the client allowed.
+const TOO_LONG: &str = "too many pages: ";
 const UNDO_BUDGET: usize = 32 * 1024 * 1024;
 type UndoEntry = (PathBuf, String, String);
 
@@ -224,73 +233,81 @@ impl AppState {
         } else {
             None
         };
-        let backend = self
-            .backend
-            .as_mut()
-            .ok_or_else(|| "no file open".to_string())?;
-        if let Some(ref extra) = link_edit
-            && extra.file != req.file
-        {
+        if link_edit.as_ref().is_some_and(|extra| extra.file != req.file) {
             return Err("linked edit must target the same file".into());
         }
-
-        let (path, old, patched, pages) = match backend {
-            DocBackend::Typst(world) => {
-                let path = world.resolve_path(&req.file)?;
-                if path.extension().and_then(|e| e.to_str()) != Some("typ") {
-                    return Err("only .typ files can be edited".into());
-                }
-                let old = fs::read_to_string(&path)
-                    .map_err(|e| format!("cannot read {}: {e}", req.file))?;
-                let patched = if let Some(extra) = link_edit {
-                    apply_edits(&old, &[req, extra])?
-                } else {
-                    apply_edits(&old, &[req])?
-                };
-                world.set_override(&path, patched.clone());
-                let pages = typst_pages(world);
-                world.clear_override(&path);
-                let pages = pages.map_err(|e| format!("edit broke compilation:\n{e}"))?;
-                (path, old, patched, pages)
-            }
-            DocBackend::Latex(world) => {
-                let path = world.resolve_path(&req.file)?;
-                let ext = path.extension().and_then(|e| e.to_str());
-                let is_cls_rule = ext == Some("cls")
-                    && req.kind == spans::SpanKind::Rule
-                    && link_edit.is_none();
-                if ext != Some("tex") && !is_cls_rule {
-                    return Err("only .tex files (or .cls rules) can be edited".into());
-                }
-                let req_file = req.file.clone();
-                let old = fs::read_to_string(&path)
-                    .map_err(|e| format!("cannot read {}: {e}", req_file))?;
-                let patched = if let Some(extra) = link_edit {
-                    apply_latex_edits(&old, &[req, extra])?
-                } else {
-                    apply_latex_edits(&old, &[req])?
-                };
-                let pages = (if is_cls_rule {
-                    world.compile_pages_with_override(None, Some((&req_file, &patched)))
-                } else {
-                    world.compile_pages(Some(&patched))
-                })
-                .map_err(|e| format!("edit broke compilation:\n{e}"))?;
-                (path, old, patched, pages)
-            }
-        };
-
-        let recovery = write_atomic(&path, &old, &patched)
-            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        let file = req.file.clone();
+        let cls_ok = req.kind == spans::SpanKind::Rule && link_edit.is_none();
+        let reqs: Vec<_> = std::iter::once(req).chain(link_edit).collect();
+        let preview = self.save(&file, cls_ok, None, |old, tex| {
+            if tex { apply_latex_edits(old, &reqs) } else { apply_edits(old, &reqs) }
+        })?;
         if let Some(mut copy) = image {
             copy.disable_cleanup(true);
             self.pending_image = None;
         }
+        Ok(preview)
+    }
+
+    /// Reads a source file of the open document, checking that it may be edited.
+    fn read_source(&self, file: &str, cls_ok: bool) -> Result<(PathBuf, String, bool), String> {
+        let (path, tex) = match self.backend.as_ref().ok_or("no file open")? {
+            DocBackend::Typst(world) => (world.resolve_path(file)?, false),
+            DocBackend::Latex(world) => (world.resolve_path(file)?, true),
+        };
+        match (tex, path.extension().and_then(|e| e.to_str())) {
+            (false, Some("typ")) | (true, Some("tex")) => {}
+            (true, Some("cls")) if cls_ok => {}
+            (false, _) => return Err("only .typ files can be edited".into()),
+            (true, _) => return Err("only .tex files (or .cls rules) can be edited".into()),
+        }
+        let old = fs::read_to_string(&path).map_err(|e| format!("cannot read {file}: {e}"))?;
+        Ok((path, old, tex))
+    }
+
+    /// Patches a source file, but only once the result is known to compile.
+    fn save(
+        &mut self,
+        file: &str,
+        cls_ok: bool,
+        max_pages: Option<usize>,
+        patch: impl FnOnce(&str, bool) -> Result<String, String>,
+    ) -> Result<StateResponse, String> {
+        let (path, old, tex) = self.read_source(file, cls_ok)?;
+        let patched = patch(&old, tex)?;
+        let pages = match self.backend.as_mut().ok_or("no file open")? {
+            DocBackend::Typst(world) => {
+                world.set_override(&path, patched.clone());
+                let pages = typst_pages(world);
+                world.clear_override(&path);
+                pages
+            }
+            DocBackend::Latex(world) if path.extension().is_some_and(|e| e == "cls") => {
+                world.compile_pages_with_override(None, Some((file, &patched)))
+            }
+            DocBackend::Latex(world) => world.compile_pages(Some(&patched)),
+        }
+        .map_err(|e| format!("edit broke compilation:\n{e}"))?;
+        if max_pages.is_some_and(|max| pages.len() > max) {
+            return Err(format!("{TOO_LONG}{}", pages.len()));
+        }
+
+        let recovery = write_atomic(&path, &old, &patched)
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
         let paths = self.retain_displaced(recovery, &old);
         self.record_undo((path, old, patched));
         let mut preview = self.response(pages);
         preview.recovery = paths;
         Ok(preview)
+    }
+
+    fn items(&self, file: &str, at: usize) -> Result<Vec<items::Item>, String> {
+        let (_, src, tex) = self.read_source(file, false)?;
+        Ok(items::find(&src, tex, at))
+    }
+
+    fn edit_item(&mut self, req: &items::ItemRequest) -> Result<StateResponse, String> {
+        self.save(&req.file, false, req.max_pages, |old, tex| items::apply(old, tex, req))
     }
 
     fn record_undo(&mut self, entry: UndoEntry) {
@@ -624,13 +641,29 @@ fn dispatch(
     }
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(
+    req: &mut tiny_http::Request,
+) -> Result<T, Response<std::io::Cursor<Vec<u8>>>> {
+    if req.body_length().is_some_and(|len| len as u64 > MAX_BODY) {
+        return Err(err_response(413, "request body too large".into()));
+    }
+    let mut body = String::new();
+    if let Err(e) = req.as_reader().take(MAX_BODY + 1).read_to_string(&mut body) {
+        return Err(err_response(400, format!("bad request body: {e}")));
+    }
+    if body.len() as u64 > MAX_BODY {
+        return Err(err_response(413, "request body too large".into()));
+    }
+    serde_json::from_str(&body).map_err(|e| err_response(400, format!("invalid json: {e}")))
+}
+
 fn handle_request(
     app: &mut AppState,
     req: &mut tiny_http::Request,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     let path = req.url().split('?').next().unwrap_or("/");
     let current = match path {
-        "/api/edit" | "/api/pick-image" | "/api/undo" => {
+        "/api/edit" | "/api/items" | "/api/item" | "/api/pick-image" | "/api/undo" => {
             header_val(req, "X-Document") == Some(app.document_id.as_str())
         }
         "/api/pdf" => req.url().strip_prefix("/api/pdf?id=") == Some(app.document_id.as_str()),
@@ -647,25 +680,36 @@ fn handle_request(
             Err(e) => err_response(500, e),
         },
         (Method::Post, "/api/edit") => {
-            if let Some(len) = req.body_length()
-                && len as u64 > MAX_BODY
-            {
-                return err_response(413, "request body too large".into());
-            }
-            let mut body = String::new();
-            if let Err(e) = req.as_reader().take(MAX_BODY + 1).read_to_string(&mut body) {
-                return err_response(400, format!("bad request body: {e}"));
-            }
-            if body.len() as u64 > MAX_BODY {
-                return err_response(413, "request body too large".into());
-            }
-            let payload: EditPayload = match serde_json::from_str(&body) {
+            let payload: EditPayload = match read_json(req) {
                 Ok(v) => v,
-                Err(e) => return err_response(400, format!("invalid json: {e}")),
+                Err(e) => return e,
             };
             match app.edit_pair(payload.edit, payload.link_edit, payload.image_id) {
                 Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
                 Err(e) => err_response(400, e),
+            }
+        }
+        (Method::Post, "/api/items") => {
+            let at: ItemQuery = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            match app.items(&at.file, at.at) {
+                Ok(items) => json_response(200, serde_json::json!({ "items": items }).to_string()),
+                Err(e) => err_response(400, e),
+            }
+        }
+        (Method::Post, "/api/item") => {
+            let payload: items::ItemRequest = match read_json(req) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            match app.edit_item(&payload) {
+                Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
+                Err(e) => match e.strip_prefix(TOO_LONG).and_then(|n| n.parse::<usize>().ok()) {
+                    Some(pages) => json_response(409, serde_json::json!({ "error": e, "pages": pages }).to_string()),
+                    None => err_response(400, e),
+                },
             }
         }
         (Method::Post, "/api/pick") => {
@@ -812,6 +856,35 @@ mod tests {
             dispatch(request, addr.port(), &sender);
             client.join().unwrap();
         }
+    }
+
+    #[test]
+    fn adding_a_page_needs_consent_and_can_be_undone() {
+        let source = "#set page(height: 60pt, margin: 5pt)\n- One\n- Two";
+        let (dir, file) = tmp_doc("items", source);
+        let mut app = AppState::new(file.clone()).unwrap();
+        let at = source.find("Two").unwrap();
+        let item = app.items("doc.typ", at).unwrap().remove(0);
+        let mut req = items::ItemRequest {
+            file: "doc.typ".into(),
+            at,
+            kind: item.kind,
+            op: items::Op::Add,
+            expected: item.raw,
+            fields: vec!["Three ".repeat(400)],
+            max_pages: Some(1),
+        };
+        assert!(app.edit_item(&req).unwrap_err().starts_with(TOO_LONG));
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        req.max_pages = None;
+        assert!(app.edit_item(&req).unwrap().pages.len() > 1);
+        app.undo().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        fs::write(&file, source.replace("Two", "Changed")).unwrap();
+        assert!(app.edit_item(&req).is_err());
+        req.file = "../doc.typ".into();
+        assert!(app.edit_item(&req).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

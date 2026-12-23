@@ -668,6 +668,36 @@
     }
     .btn-danger:hover:not(:disabled) { filter: brightness(0.96); }
     #pop-url-wrap, #pop-img-wrap { display: none; margin-top: 10px; }
+    #popover { max-height: calc(100vh - 76px); overflow-y: auto; }
+    #pop-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    #pop-items:empty, #pop-form:empty, #pop-note:empty { display: none; }
+    #pop-items button { margin: 0; padding: 4px 8px; font-size: 12px; }
+    #pop-form textarea {
+      width: 100%;
+      min-height: 36px;
+      margin-bottom: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--surface-subtle);
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+      resize: vertical;
+    }
+    #pop-form textarea:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+    #pop-note {
+      margin-top: 10px;
+      padding: 8px 10px;
+      max-height: 180px;
+      overflow-y: auto;
+      border: 1px solid var(--warn-border);
+      border-radius: 2px;
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
     #pop-pick-img { width: 100%; margin-top: 8px; background: var(--surface-subtle); }
     .pop-footer {
       display: flex;
@@ -780,6 +810,10 @@
       <div class="rule-note" id="pop-rule-note"></div>
       <button id="pop-rule-remove" type="button" class="btn-danger">Remove line</button>
     </div>
+
+    <div id="pop-form"></div>
+    <div id="pop-note" role="status"></div>
+    <div id="pop-items"></div>
 
     <div class="pop-footer">
       <span class="pop-hint" id="pop-hint">Ctrl+Enter to save · Esc to cancel</span>
@@ -1151,7 +1185,127 @@
       }
     }
 
+    // A bullet or entry being added or removed: { item, op, maxPages }
+    let itemEdit = null;
+
+    function postItem(url, body) {
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Patchleaf': '1', 'X-Document': state.document_id },
+        body: JSON.stringify({ file: activeRegion.file, at: activeRegion.start, ...body }),
+      });
+    }
+
+    async function offerItems(region, anchorEl) {
+      let res = await postItem('/api/items', {});
+      if (res.status === 503) {
+        await new Promise((done) => setTimeout(done, 200));
+        if (activeRegion !== region) return;
+        res = await postItem('/api/items', {});
+      }
+      if (!res.ok || activeRegion !== region || itemEdit) return;
+      const { items } = await res.json();
+      if (activeRegion !== region) return;
+      for (const op of ['add', 'remove']) {
+        for (const item of items) {
+          if (op === 'remove' && !item.removable) continue;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = op === 'add' ? `+ Add ${item.kind} below` : `Remove ${item.kind}`;
+          if (op === 'remove') btn.className = 'btn-danger';
+          btn.addEventListener('click', () => startItem(item, op, anchorEl));
+          $('pop-items').appendChild(btn);
+        }
+      }
+      placePopover(anchorEl);
+    }
+
+    function startItem(item, op, anchorEl) {
+      itemEdit = { item, op, maxPages: state.pages.length };
+      for (const id of ['pop-text-wrap', 'pop-url-wrap', 'pop-items']) $(id).style.display = 'none';
+      $('pop-kind').textContent = `${op === 'add' ? 'New' : 'Remove'} ${item.kind}`;
+      $('pop-hint').textContent = op === 'add' ? 'Ctrl+Enter to save · Esc to cancel' : 'Esc to cancel';
+      $('pop-save').textContent = op === 'add' ? 'Add' : 'Remove';
+      if (op === 'remove') {
+        $('pop-note').textContent = `This will be removed:\n${item.preview}`;
+      } else {
+        item.fields.forEach((field, i) => {
+          const label = document.createElement('label');
+          const like = field.text.length > 40 ? `${field.text.slice(0, 40)}…` : field.text;
+          const only = item.kind === 'bullet';
+          label.className = 'field-label';
+          label.htmlFor = `pop-field-${i}`;
+          label.textContent = (only ? 'Text' : field.bullet ? 'First bullet' : field.url ? 'Link URL' : `Like “${like}”`)
+            + (field.required && !only ? ' (required)' : '');
+          const box = document.createElement('textarea');
+          box.id = `pop-field-${i}`;
+          box.rows = field.bullet ? 2 : 1;
+          box.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeEditor();
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveItem();
+          });
+          $('pop-form').append(label, box);
+        });
+      }
+      placePopover(anchorEl);
+      (op === 'add' ? $('pop-field-0') : $('pop-save')).focus();
+    }
+
+    async function saveItem() {
+      const { item, op, maxPages } = itemEdit;
+      const btn = $('pop-save');
+      const label = btn.textContent;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+      let next = label;
+      try {
+        const res = await postItem('/api/item', {
+          kind: item.kind,
+          op,
+          expected: item.raw,
+          fields: [...$('pop-form').querySelectorAll('textarea')].map((box) => box.value),
+          max_pages: op === 'add' ? maxPages : null,
+        });
+        const data = await res.json();
+        if (data.pages && !res.ok) {
+          $('pop-note').textContent = `This makes your document ${data.pages} pages long (now ${maxPages}). Nothing is saved yet.`;
+          itemEdit.maxPages = null;
+          next = 'Save Anyway';
+        } else if (!res.ok) {
+          showToast(data.error || 'Edit rejected', 'err', 'Could not save edit');
+        } else {
+          finishWrite(data, op === 'add' ? 'Saved' : 'Removed');
+        }
+      } catch (err) {
+        showToast(`Network error: ${err}`, 'err', 'Save status unknown. Reload before retrying.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = itemEdit ? next : 'Save & Recompile';
+      }
+    }
+
+    function placePopover(anchorEl) {
+      const pop = $('popover');
+      const rect = anchorEl.getBoundingClientRect();
+      const popH = pop.offsetHeight;
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - pop.offsetWidth - 12));
+      const top = rect.bottom + 12 + popH > window.innerHeight
+        ? Math.max(64, rect.top - popH - 12)
+        : rect.bottom + 12;
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    }
+
+    function resetItem() {
+      itemEdit = null;
+      for (const id of ['pop-form', 'pop-note', 'pop-items']) $(id).textContent = '';
+      $('pop-items').style.display = '';
+      $('pop-save').textContent = 'Save & Recompile';
+    }
+
     function openEditor(region, anchorEl) {
+      resetItem();
       activeRegion = region;
       pickedImage = null;
       setSelected(region.id);
@@ -1219,15 +1373,8 @@
       }
 
       pop.style.display = 'block';
-      const rect = anchorEl.getBoundingClientRect();
-      const popW = pop.offsetWidth;
-      const popH = pop.offsetHeight;
-      const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
-      const top = rect.bottom + 12 + popH > window.innerHeight
-        ? Math.max(64, rect.top - popH - 12)
-        : rect.bottom + 12;
-      pop.style.left = `${left}px`;
-      pop.style.top = `${top}px`;
+      placePopover(anchorEl);
+      if (region.kind !== 'Rule' && !region.is_image) offerItems(region, anchorEl).catch(() => {});
 
       const focusTarget = region.kind === 'Rule' ? ruleW : (region.is_image ? imgInput : input);
       focusTarget.focus();
@@ -1235,6 +1382,7 @@
     }
 
     function closeEditor() {
+      resetItem();
       activeRegion = null;
       setSelected(null);
       $('popover').style.display = 'none';
@@ -1261,6 +1409,7 @@
 
     async function saveEdit(overrideText = null) {
       if (!activeRegion) return;
+      if (itemEdit) return saveItem();
       const btn = $('pop-save');
       btn.disabled = true;
       btn.textContent = 'Saving…';

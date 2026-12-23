@@ -45,6 +45,7 @@ Typst files work straight away. LaTeX files need `pdflatex` or `xelatex`, `pdfto
 - **Links.** Change the text and the URL together.
 - **Images.** Type a path or pick a file. Images from elsewhere are copied beside your document when you save.
 - **Lines.** Change the width, thickness or colour of a rule, or remove it.
+- **Bullets and entries.** Click a bullet, job, project or degree to add another like it below, or remove it. PatchLeaf asks first if the addition makes your document longer by a page.
 - **Typst macros.** Headings such as `#r-section("PROJECTS")` and arguments such as `#strong(org)` stay editable.
 
 Download the finished PDF at any time.
@@ -109,7 +110,8 @@ src/
 
 - **LaTeX (`.tex`)** requires local `pdflatex` / `xelatex`, `pdftotext`, and `pdftocairo`; matches preamble `\name`/`\address`, headings, macros, `\href`, wrapped bullets/paragraphs, and raster `\includegraphics` images via word-level boxes + SVG transforms (multi-file `\input`/`\include` and vector PDF images are not supported yet).
 - **Typst (`.typ`)** locks computed expressions (loops, string concat, `\u{...}` escapes) and macro string arguments split across multiple runs/fallback fonts.
-- No drag-and-drop layout editing or adding/deleting bullet items yet.
+- No drag-and-drop layout editing or reordering.
+- **Adding entries** works where neighbouring entries share a shape, such as a bold title or the same macro. Titles written as Typst headings and custom bullet macros such as `\resumeItem` are not recognised yet.
 
 ## Credits
 

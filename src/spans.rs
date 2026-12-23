@@ -781,7 +781,7 @@ fn unescape_typst_str(raw: &str) -> Option<String> {
     Some(out)
 }
 
-fn escape_typst_str(text: &str) -> String {
+pub(crate) fn escape_typst_str(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {
@@ -798,7 +798,7 @@ fn escape_typst_str(text: &str) -> String {
     out
 }
 
-fn escape_typst_text(text: &str) -> String {
+pub(crate) fn escape_typst_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut line_start = true;
     let chars: Vec<char> = text.chars().collect();

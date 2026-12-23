@@ -1670,7 +1670,7 @@ fn match_entries_to_regions(pages: &[BboxPage], entries: &[TexEntry]) -> Vec<Vec
     out.into_iter().map(|m| m.into_values().collect()).collect()
 }
 
-fn escape_latex_text(text: &str) -> String {
+pub(crate) fn escape_latex_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -1690,7 +1690,7 @@ fn escape_latex_text(text: &str) -> String {
     out
 }
 
-fn escape_latex_url(url: &str) -> String {
+pub(crate) fn escape_latex_url(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for c in url.chars() {
         match c {
