@@ -14,6 +14,7 @@ struct EditPayload {
     link_edit: Option<EditRequest>,
     image_id: Option<u64>,
 }
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
 use tempfile::NamedTempFile;
@@ -37,7 +38,9 @@ pub struct PagePayload {
 pub struct StateResponse {
     pub file: Option<String>,
     pub can_undo: bool,
-    pub recovery: Option<String>,
+    pub document_id: String,
+    pub preview_error: Option<String>,
+    pub recovery: Vec<String>,
     pub pages: Vec<PagePayload>,
 }
 
@@ -46,9 +49,20 @@ enum DocBackend {
     Latex(LatexWorld),
 }
 
+const UNDO_BUDGET: usize = 32 * 1024 * 1024;
+type UndoEntry = (PathBuf, String, String);
+
+fn undo_cost(entry: &UndoEntry) -> usize {
+    size_of::<UndoEntry>() + entry.0.capacity() + entry.1.capacity() + entry.2.capacity()
+}
+
 pub struct AppState {
+    document_id: String,
+    selection_id: String,
+    recent: VecDeque<(PathBuf, String)>,
     backend: Option<DocBackend>,
-    undo: Vec<(PathBuf, String, String)>,
+    undo: VecDeque<UndoEntry>,
+    undo_bytes: usize,
     pending_open: Option<PathBuf>,
     image_id: u64,
     pending_image: Option<PathBuf>,
@@ -66,11 +80,39 @@ fn load_backend(main_path: PathBuf) -> Result<DocBackend, String> {
     }
 }
 
+fn typst_pages(world: &LocalWorld) -> Result<Vec<PagePayload>, String> {
+    let doc = world.compile().map_err(|e| e.join("\n"))?;
+    let svg_opts = SvgOptions::default();
+    let mut pages: Vec<_> = doc
+        .pages()
+        .iter()
+        .map(|page| PagePayload {
+            width: page.frame.width().to_pt(),
+            height: page.frame.height().to_pt(),
+            svg: typst_svg::svg(page, &svg_opts),
+            regions: Vec::new(),
+        })
+        .collect();
+    for region in extract_edit_regions(&doc, world) {
+        pages[region.page].regions.push(region);
+    }
+    Ok(pages)
+}
+
+fn new_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(()).to_string()
+}
+
 impl AppState {
     pub fn empty() -> Self {
         Self {
+            document_id: new_id(),
+            selection_id: String::new(),
+            recent: Default::default(),
             backend: None,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
+            undo_bytes: 0,
             pending_open: None,
             image_id: 0,
             pending_image: None,
@@ -80,10 +122,7 @@ impl AppState {
     pub fn new(main_path: PathBuf) -> Result<Self, String> {
         Ok(Self {
             backend: Some(load_backend(main_path)?),
-            undo: Vec::new(),
-            pending_open: None,
-            image_id: 0,
-            pending_image: None,
+            ..Self::empty()
         })
     }
 
@@ -92,6 +131,7 @@ impl AppState {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
+        self.selection_id = new_id();
         self.pending_open = Some(path);
         name
     }
@@ -107,48 +147,32 @@ impl AppState {
     pub fn open_file(&mut self, main_path: PathBuf) -> Result<StateResponse, String> {
         let mut candidate = Self::new(main_path)?;
         let preview = candidate.state()?;
-        candidate.image_id = self.image_id;
+        candidate.recent = std::mem::take(&mut self.recent);
         *self = candidate;
         Ok(preview)
     }
 
-    pub fn state(&self) -> Result<StateResponse, String> {
-        let Some(backend) = self.backend.as_ref() else {
-            return Ok(StateResponse {
-                file: None,
-                can_undo: false,
-                recovery: None,
-                pages: Vec::new(),
-            });
-        };
-        let (file, pages) = match backend {
-            DocBackend::Typst(world) => {
-                let doc = world.compile().map_err(|e| e.join("\n"))?;
-                let svg_opts = SvgOptions::default();
-                let mut pages: Vec<_> = doc
-                    .pages()
-                    .iter()
-                    .map(|page| PagePayload {
-                        width: page.frame.width().to_pt(),
-                        height: page.frame.height().to_pt(),
-                        svg: typst_svg::svg(page, &svg_opts),
-                        regions: Vec::new(),
-                    })
-                    .collect();
-                for region in extract_edit_regions(&doc, world) {
-                    pages[region.page].regions.push(region);
-                }
-                (world.main_rel().to_string(), pages)
-            }
-            DocBackend::Latex(world) => (world.main_rel().to_string(), world.compile_pages(None)?),
-        };
-
-        Ok(StateResponse {
-            file: Some(file),
+    fn response(&self, pages: Vec<PagePayload>) -> StateResponse {
+        StateResponse {
+            file: self.backend.as_ref().map(|backend| match backend {
+                DocBackend::Typst(w) => w.main_rel().to_string(),
+                DocBackend::Latex(w) => w.main_rel().to_string(),
+            }),
+            document_id: self.document_id.clone(),
             can_undo: !self.undo.is_empty(),
-            recovery: None,
+            preview_error: None,
+            recovery: Vec::new(),
             pages,
-        })
+        }
+    }
+
+    pub fn state(&self) -> Result<StateResponse, String> {
+        let pages = match &self.backend {
+            Some(DocBackend::Typst(world)) => typst_pages(world)?,
+            Some(DocBackend::Latex(world)) => world.compile_pages(None)?,
+            None => Vec::new(),
+        };
+        Ok(self.response(pages))
     }
 
     pub fn edit(&mut self, req: EditRequest) -> Result<StateResponse, String> {
@@ -199,7 +223,7 @@ impl AppState {
             return Err("linked edit must target the same file".into());
         }
 
-        let (path, old, patched, cached) = match backend {
+        let (path, old, patched, pages) = match backend {
             DocBackend::Typst(world) => {
                 let path = world.resolve_path(&req.file)?;
                 if path.extension().and_then(|e| e.to_str()) != Some("typ") {
@@ -213,12 +237,10 @@ impl AppState {
                     apply_edits(&old, &[req])?
                 };
                 world.set_override(&path, patched.clone());
-                if let Err(errs) = world.compile() {
-                    world.clear_override(&path);
-                    return Err(format!("edit broke compilation:\n{}", errs.join("\n")));
-                }
+                let pages = typst_pages(world);
                 world.clear_override(&path);
-                (path, old, patched, None)
+                let pages = pages.map_err(|e| format!("edit broke compilation:\n{e}"))?;
+                (path, old, patched, pages)
             }
             DocBackend::Latex(world) => {
                 let path = world.resolve_path(&req.file)?;
@@ -243,7 +265,7 @@ impl AppState {
                     world.compile_pages(Some(&patched))
                 })
                 .map_err(|e| format!("edit broke compilation:\n{e}"))?;
-                (path, old, patched, Some((world.main_rel().to_string(), pages)))
+                (path, old, patched, pages)
             }
         };
 
@@ -253,19 +275,44 @@ impl AppState {
             copy.disable_cleanup(true);
             self.pending_image = None;
         }
-        self.undo.push((path, old, patched));
-        let mut preview = if let Some((file, pages)) = cached {
-            Ok(StateResponse {
-                file: Some(file),
-                recovery: None,
-                can_undo: !self.undo.is_empty(),
-                pages,
-            })
-        } else {
-            self.state()
-        }?;
-        preview.recovery = recovery;
+        let paths = self.retain_displaced(recovery, &old);
+        self.record_undo((path, old, patched));
+        let mut preview = self.response(pages);
+        preview.recovery = paths;
         Ok(preview)
+    }
+
+    fn record_undo(&mut self, entry: UndoEntry) {
+        self.undo_bytes += undo_cost(&entry);
+        self.undo.push_back(entry);
+        // Never undo across an edit too large to retain.
+        while self.undo_bytes > UNDO_BUDGET {
+            self.undo_bytes -= undo_cost(&self.undo.pop_front().unwrap());
+        }
+    }
+
+    // A writer holding the original handle may finish after the atomic exchange.
+    fn retain_displaced(&mut self, displaced: Option<PathBuf>, expected: &str) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if let Some(path) = displaced {
+            if fs::read(&path).as_deref().ok() == Some(expected.as_bytes()) {
+                self.recent.push_back((path, expected.to_owned()));
+            } else {
+                warnings.push(path.display().to_string());
+            }
+        }
+        if self.recent.len() > 5 {
+            let (path, original) = self.recent.pop_front().unwrap();
+            if fs::read(&path).as_deref().ok() != Some(original.as_bytes())
+                || fs::remove_file(&path).is_err()
+            {
+                warnings.push(path.display().to_string());
+            } else {
+                #[cfg(windows)]
+                let _ = fs::remove_dir(path.parent().unwrap());
+            }
+        }
+        warnings
     }
 
     pub fn root_dir(&self) -> Option<&Path> {
@@ -278,13 +325,19 @@ impl AppState {
     pub fn undo(&mut self) -> Result<StateResponse, String> {
         let (path, prev, saved) = self
             .undo
-            .last()
+            .back()
             .ok_or_else(|| "nothing to undo".to_string())?;
         let recovery = write_atomic(path, saved, prev)
             .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
-        self.undo.pop();
-        let mut preview = self.state()?;
-        preview.recovery = recovery;
+        let entry = self.undo.pop_back().unwrap();
+        self.undo_bytes -= undo_cost(&entry);
+        let paths = self.retain_displaced(recovery, &entry.2);
+        let mut preview = self.state().unwrap_or_else(|error| {
+            let mut result = self.response(Vec::new());
+            result.preview_error = Some(error);
+            result
+        });
+        preview.recovery = paths;
         Ok(preview)
     }
 
@@ -326,7 +379,7 @@ fn import_image(src: &Path, root: &Path) -> io::Result<NamedTempFile> {
     Ok(copy)
 }
 
-fn write_atomic(path: &Path, expected: &str, content: &str) -> io::Result<Option<String>> {
+fn write_atomic(path: &Path, expected: &str, content: &str) -> io::Result<Option<PathBuf>> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut next = tempfile::Builder::new().prefix(".patchleaf-save-").tempfile_in(dir)?;
     next.write_all(content.as_bytes())?;
@@ -363,16 +416,15 @@ fn write_atomic(path: &Path, expected: &str, content: &str) -> io::Result<Option
     if let Some(copy) = backup {
         copy.persist_noclobber(bak)?;
     }
-    publish(path, next, expected, source)
+    publish(path, next, source)
 }
 
 // Capture the exact version displaced by the replacement, even after a racing rename.
 fn publish(
     path: &Path,
     next: NamedTempFile,
-    expected: &str,
     source: fs::File,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<PathBuf>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -380,11 +432,7 @@ fn publish(
         let mut next = next;
         next.disable_cleanup(true);
         drop(source);
-        if fs::read(next.path()).as_deref().ok() != Some(expected.as_bytes()) {
-            return Ok(Some(next.path().display().to_string()));
-        }
-        next.disable_cleanup(false);
-        Ok(None)
+        Ok(Some(next.path().to_owned()))
     }
     #[cfg(windows)]
     {
@@ -417,11 +465,8 @@ fn publish(
             return Err(err);
         }
         drop(source);
-        if fs::read(&old).as_deref().ok() != Some(expected.as_bytes()) {
-            let _ = backup.keep();
-            return Ok(Some(old.display().to_string()));
-        }
-        Ok(None)
+        let _ = backup.keep();
+        Ok(Some(old))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -555,6 +600,18 @@ fn handle_request(
     req: &mut tiny_http::Request,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     let path = req.url().split('?').next().unwrap_or("/");
+    let current = match path {
+        "/api/edit" | "/api/pick-image" | "/api/undo" => {
+            header_val(req, "X-Document") == Some(app.document_id.as_str())
+        }
+        "/api/pdf" => req.url().strip_prefix("/api/pdf?id=") == Some(app.document_id.as_str()),
+        "/api/open" => app.pending_open.is_some()
+            && header_val(req, "X-Selection") == Some(app.selection_id.as_str()),
+        _ => true,
+    };
+    if !current {
+        return err_response(409, "Document or selection changed. Reload or pick the file again.".into());
+    }
     match (req.method(), path) {
         (Method::Get, "/api/state") => match app.state() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
@@ -594,7 +651,7 @@ fn handle_request(
                 return json_response(200, serde_json::json!({ "cancelled": true }).to_string());
             };
             let file = app.set_pending_open(path);
-            json_response(200, serde_json::json!({ "file": file }).to_string())
+            json_response(200, serde_json::json!({ "file": file, "selection_id": app.selection_id }).to_string())
         }
         (Method::Post, "/api/open") => {
             let file_name = app
@@ -729,6 +786,146 @@ mod tests {
     }
 
     #[test]
+    fn stale_tab_cannot_act_on_an_identical_document() {
+        use tiny_http::TestRequest;
+        let (a, first) = tmp_doc("first", "Hello");
+        let (b, second) = tmp_doc("second", "Hello");
+        let mut app = AppState::new(first.clone()).unwrap();
+        let stale = app.state().unwrap().document_id;
+        app.set_pending_open(first.clone());
+        let selection = app.selection_id.clone();
+        app.set_pending_open(second.clone());
+        let post = |path| TestRequest::new().with_method(Method::Post).with_path(path);
+        let header = |name: &str, id: &str| Header::from_bytes(name, id).unwrap();
+        let mut open = post("/api/open")
+            .with_header(header("X-Selection", &selection))
+            .into();
+        assert_eq!(
+            handle_request(&mut app, &mut open).status_code(),
+            StatusCode(409)
+        );
+        let current = app.open_pending().unwrap().document_id;
+        assert_ne!(stale, current);
+        let edit = r#"{"file":"doc.typ","start":0,"end":5,"kind":"MarkupText","expected_old":"Hello","new_text":"World"}"#;
+        for path in ["/api/edit", "/api/pick-image", "/api/undo"] {
+            for req in [
+                post(path),
+                post(path).with_header(header("X-Document", &stale)),
+            ] {
+                let mut req = req.with_body(edit).into();
+                assert_eq!(
+                    handle_request(&mut app, &mut req).status_code(),
+                    StatusCode(409)
+                );
+            }
+        }
+        let mut pdf = TestRequest::new()
+            .with_path(&format!("/api/pdf?id={stale}"))
+            .into();
+        assert_eq!(
+            handle_request(&mut app, &mut pdf).status_code(),
+            StatusCode(409)
+        );
+        assert_eq!(fs::read_to_string(&second).unwrap(), "Hello");
+        let mut req = post("/api/edit")
+            .with_header(header("X-Document", &current))
+            .with_body(edit)
+            .into();
+        assert_eq!(
+            handle_request(&mut app, &mut req).status_code(),
+            StatusCode(200)
+        );
+        let mut undo = post("/api/undo")
+            .with_header(header("X-Document", &stale))
+            .into();
+        assert_eq!(
+            handle_request(&mut app, &mut undo).status_code(),
+            StatusCode(409)
+        );
+        assert_eq!(fs::read_to_string(first).unwrap(), "Hello");
+        assert_eq!(fs::read_to_string(second).unwrap(), "World");
+        fs::remove_dir_all(a).unwrap();
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn undo_evicts_oldest_and_keeps_latest_edit() {
+        let (dir, file) = tmp_doc("budget", "Hello");
+        let mut app = AppState::new(file.clone()).unwrap();
+        let mut oldest = (file.clone(), String::new(), "Hello".to_owned());
+        oldest.1 = String::with_capacity(UNDO_BUDGET - undo_cost(&oldest));
+        app.record_undo(oldest);
+        assert_eq!(app.undo_bytes, UNDO_BUDGET);
+        assert!(app.edit(safety_edit()).unwrap().can_undo);
+        assert_eq!(app.undo.len(), 1);
+        assert_eq!(app.undo_bytes, undo_cost(&app.undo[0]));
+        assert!(!app.undo().unwrap().can_undo);
+        assert_eq!(app.undo_bytes, 0);
+        assert_eq!(fs::read_to_string(file).unwrap(), "Hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oversized_edit_clears_undo_without_skipping_a_write() {
+        let mut app = AppState::empty();
+        let path = PathBuf::from("doc.typ");
+        app.record_undo((path.clone(), "A".into(), "B".into()));
+        app.record_undo((path, "B".into(), String::with_capacity(UNDO_BUDGET)));
+        assert_eq!(app.undo_bytes, 0);
+        assert!(!app.response(Vec::new()).can_undo);
+        assert!(app.undo().is_err());
+    }
+
+    #[test]
+    fn committed_undo_survives_a_missing_preview_dependency() {
+        let (dir, file) = tmp_doc("dependency", "Hello\n#include \"part.typ\"");
+        let part = dir.join("part.typ");
+        fs::write(&part, "Body").unwrap();
+        let mut app = AppState::new(file.clone()).unwrap();
+        app.edit(safety_edit()).unwrap();
+        fs::remove_file(part).unwrap();
+        let result = app.undo();
+        assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            "Hello\n#include \"part.typ\""
+        );
+        assert!(app.undo.is_empty());
+        let response = result.unwrap();
+        assert!(response.preview_error.is_some());
+        assert!(!response.can_undo);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn late_writer_keeps_a_reachable_file() {
+        use std::io::Seek;
+        let (dir, file) = tmp_doc("late", "Hello");
+        let mut writer = fs::File::options().write(true).open(&file).unwrap();
+        let mut app = AppState::new(file.clone()).unwrap();
+        app.edit(safety_edit()).unwrap();
+        writer.rewind().unwrap();
+        writer.write_all(b"Later").unwrap();
+        drop(writer);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "World");
+        let late = app.recent[0].0.clone();
+        assert_eq!(fs::read_to_string(&late).unwrap(), "Later");
+        app.undo().unwrap();
+        let unchanged = app.recent[1].0.clone();
+        for i in 0..2 {
+            app.edit(safety_edit()).unwrap();
+            let result = app.undo().unwrap();
+            if i == 1 {
+                assert_eq!(result.recovery, [late.display().to_string()]);
+            }
+        }
+        assert_eq!(app.recent.len(), 5);
+        app.edit(safety_edit()).unwrap();
+        assert!(!unchanged.exists());
+        assert_eq!(fs::read_to_string(late).unwrap(), "Later");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn safety_last_instant_external_change_survives_replacement() {
         let (dir, file) = tmp_doc("racing", "Original");
         let source = fs::File::open(&file).unwrap();
@@ -738,7 +935,11 @@ mod tests {
         let mut outside = NamedTempFile::new_in(&dir).unwrap();
         outside.write_all(b"External").unwrap();
         outside.persist(&file).unwrap();
-        let recovery = publish(&file, next, "Original", source).unwrap().unwrap();
+        let recovery = publish(&file, next, source).unwrap();
+        let recovery = AppState::empty()
+            .retain_displaced(recovery, "Original")
+            .pop()
+            .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "Patchleaf");
         assert_eq!(fs::read_to_string(recovery).unwrap(), "External");
         fs::remove_dir_all(dir).unwrap();
@@ -852,7 +1053,9 @@ mod tests {
         let mut app = AppState::new(file.clone()).unwrap();
         app.edit(safety_edit()).unwrap();
         fs::write(&file, "External").unwrap();
+        let retained = app.undo_bytes;
         assert!(app.undo().is_err());
+        assert_eq!(app.undo_bytes, retained);
         assert_eq!(fs::read_to_string(&file).unwrap(), "External");
         fs::write(&file, "World").unwrap();
         app.undo().unwrap();

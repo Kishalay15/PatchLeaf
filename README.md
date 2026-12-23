@@ -28,6 +28,9 @@ No cloud. No accounts. No Electron bloat. Just one Rust binary that opens in you
   - Dry-run compilation in memory *before* writing disk (`-no-shell-escape` for LaTeX)
   - Atomic saves + automatic `.bak` backup on first edit + instant **Undo**
   - If another editor saves during compilation, reload before retrying. If a competing save lands during replacement, Patchleaf reports the path of the recovered version. Keep it until you have merged your changes.
+  - Undo retains up to 32 MiB of history per active document. It drops the oldest edits first. A single edit over the limit still saves, clears history and shows a warning. The backup and recovery files remain separate.
+  - Tabs share one active document. Opening a file invalidates older previews. Reload a stale tab before editing, undoing, selecting an image or exporting.
+  - On Linux, macOS and Windows, the last five displaced versions stay beside the source per running editor. Look for `.patchleaf-save-*` on Linux and macOS or `.patchleaf-recovery-*/previous` on Windows. When a version expires, Patchleaf removes it only if its contents still match. Changed versions are kept and reported. Files left at exit remain on disk. Review them before sharing your folder or removing them. A writer that waits beyond this window can still lose changes.
   - Document operations run one at a time. The page stays available and overlapping requests receive HTTP 503. Retry after the current operation finishes.
   - Strict localhost `Host`, `Origin`, `Sec-Fetch-Site`, custom header (`X-Patchleaf`), CSP, and path-traversal guards
 - **One-click PDF export** — download the freshly compiled PDF anytime

@@ -4,6 +4,8 @@
 # Patchleaf backups and temp files
 *.bak
 *.patchleaf.tmp
+.patchleaf-save-*
+.patchleaf-recovery-*/
 .superpowers
 
 # LaTeX build artifacts

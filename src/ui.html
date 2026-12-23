@@ -739,7 +739,7 @@
         <svg class="ico" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
         <span>Undo</span>
       </button>
-      <a class="btn btn-primary disabled" id="pdf-btn" href="/api/pdf">
+      <a class="btn btn-primary disabled" id="pdf-btn">
         <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>Download PDF</span>
       </a>
@@ -903,6 +903,7 @@
       const zoomGroup = $('zoom-group');
       const undoBtn = $('undo-btn');
       const pdfBtn = $('pdf-btn');
+      pdfBtn.removeAttribute('href');
       const main = $('pages');
 
       blobUrls.forEach((u) => URL.revokeObjectURL(u));
@@ -976,7 +977,9 @@
         const h1 = document.createElement('h1');
         h1.textContent = loadError.file ? `Couldn’t compile ${loadError.file}` : 'Couldn’t compile document';
         const p = document.createElement('p');
-        p.textContent = 'This file has a syntax or missing package error before opening. Your file was not changed.';
+        p.textContent = loadError.committed
+          ? loadError.committed + ' on disk. Fix the preview error and retry to refresh.'
+          : 'Check the error below, then retry or open another file.';
         ht.appendChild(h1);
         ht.appendChild(p);
         head.appendChild(ht);
@@ -1049,9 +1052,9 @@
         retryBtn.className = 'btn-primary';
         retryBtn.innerHTML = `${ICON_RETRY}<span>Retry</span>`;
         retryBtn.addEventListener('click', loadError.pending
-          ? () => openPending(loadError.file)
+          ? () => openPending(loadError.file, loadError.pending)
           : loadState);
-        if (state?.file) {
+        if (state?.file && !loadError.committed) {
           const back = document.createElement('button');
           back.type = 'button';
           back.textContent = `Back to ${state.file}`;
@@ -1110,6 +1113,7 @@
       filePill.textContent = state.file;
       zoomGroup.classList.remove('hidden');
       undoBtn.disabled = !state.can_undo;
+      pdfBtn.href = '/api/pdf?id=' + state.document_id;
       pdfBtn.classList.remove('disabled');
       $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
       updateStatus(Boolean(activeRegion));
@@ -1252,6 +1256,24 @@
       updateStatus(false);
     }
 
+    function finishWrite(data, action) {
+      closeEditor();
+      state = data;
+      loadError = data.preview_error
+        ? { file: data.file, message: data.preview_error, committed: action }
+        : null;
+      render();
+      const oversized = action === 'Saved' && !data.can_undo;
+      if (oversized) {
+        showToast('This edit exceeded the Undo memory limit. Undo history was cleared.', 'err', action);
+      }
+      if (data.recovery.length) {
+        showToast('Recovery files preserved at ' + data.recovery.join('\n'), 'err', action);
+      } else if (!loadError && !oversized) {
+        showToast(action, 'ok');
+      }
+    }
+
     async function saveEdit(overrideText = null) {
       if (!activeRegion) return;
       const btn = $('pop-save');
@@ -1299,6 +1321,7 @@
           headers: {
             'Content-Type': 'application/json',
             'X-Patchleaf': '1',
+            'X-Document': state.document_id,
           },
           body: JSON.stringify(body),
         });
@@ -1308,17 +1331,9 @@
           showToast(`${data.error || 'Edit rejected'}${hintCmd}`, 'err', 'Could not save edit');
           return;
         }
-        loadError = null;
-        state = data;
-        closeEditor();
-        render();
-        if (data.recovery) {
-          showToast('External changes preserved at ' + data.recovery, 'err', 'Saved during another edit');
-        } else {
-          showToast('Saved & recompiled', 'ok');
-        }
+        finishWrite(data, 'Saved');
       } catch (err) {
-        showToast(`Network error: ${err}`, 'err', 'Could not save edit');
+        showToast(`Network error: ${err}`, 'err', 'Save status unknown. Reload before retrying.');
       } finally {
         btn.disabled = false;
         btn.textContent = 'Save & Recompile';
@@ -1336,7 +1351,7 @@
           showToast(picked.error || 'Failed to open file picker.', 'err', 'Could not open file');
           return;
         }
-        if (!picked.cancelled) return openPending(picked.file);
+        if (!picked.cancelled) return openPending(picked.file, picked.selection_id);
       } catch (err) {
         loading = null;
         showToast(`Network error: ${err}`, 'err', 'Could not open file');
@@ -1344,7 +1359,7 @@
       }
     }
 
-    async function openPending(file) {
+    async function openPending(file, selection) {
       closeEditor();
       loadError = null;
       loading = { file };
@@ -1352,14 +1367,14 @@
       try {
         const res = await fetch('/api/open', {
           method: 'POST',
-          headers: { 'X-Patchleaf': '1' },
+          headers: { 'X-Patchleaf': '1', 'X-Selection': selection },
         });
         const data = await res.json();
         loading = null;
         if (!res.ok) {
           loadError = {
             file: data.file || file,
-            pending: true,
+            pending: selection,
             message: data.error || 'Failed to open file.',
             missing: data.missing || [],
           };
@@ -1416,7 +1431,7 @@
       try {
         const res = await fetch('/api/pick-image', {
           method: 'POST',
-          headers: { 'X-Patchleaf': '1' },
+          headers: { 'X-Patchleaf': '1', 'X-Document': state.document_id },
         });
         const data = await res.json();
         if (!res.ok) { showToast(data.error || 'Failed to pick image', 'err', 'Image picker error'); return; }
@@ -1458,25 +1473,38 @@
         closeEditor();
       }
     });
+    $('pdf-btn').addEventListener('click', async (event) => {
+      event.preventDefault();
+      const link = event.currentTarget;
+      if (!link.hasAttribute('href')) return;
+      try {
+        const res = await fetch(link.href);
+        if (!res.ok) {
+          const data = await res.json();
+          showToast(data.error || 'Export failed', 'err', 'Could not download PDF');
+          return;
+        }
+        const download = document.createElement('a');
+        download.href = URL.createObjectURL(await res.blob());
+        download.download = 'document.pdf';
+        download.click();
+        setTimeout(() => URL.revokeObjectURL(download.href), 60000);
+      } catch (err) {
+        showToast(String(err), 'err', 'Could not download PDF');
+      }
+    });
+
     $('undo-btn').addEventListener('click', async () => {
       try {
         const res = await fetch('/api/undo', {
           method: 'POST',
-          headers: { 'X-Patchleaf': '1' },
+          headers: { 'X-Patchleaf': '1', 'X-Document': state.document_id },
         });
         const data = await res.json();
         if (!res.ok) { showToast(data.error || 'Undo failed', 'err', 'Undo failed'); return; }
-        loadError = null;
-        state = data;
-        closeEditor();
-        render();
-        if (data.recovery) {
-          showToast('External changes preserved at ' + data.recovery, 'err', 'Saved during another edit');
-        } else {
-          showToast('Undone', 'ok');
-        }
+        finishWrite(data, 'Undone');
       } catch (err) {
-        showToast(`Network error: ${err}`, 'err', 'Undo failed');
+        showToast(`Network error: ${err}`, 'err', 'Undo status unknown. Reload before retrying.');
       }
     });
 
