@@ -3,62 +3,64 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Patchleaf</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect x='32' y='32' width='448' height='448' rx='112' fill='%230F172A'/%3E%3Cpath d='M148 264C148 198 202 148 274 148h10v80h80v28c0 64-50 108-116 108H148z' fill='%23fff'/%3E%3Cpath d='M300 148l64 64h-64z' fill='%23fff'/%3E%3Cpath fill-rule='evenodd' d='M210 264c0-38 32-64 72-64h14v54c0 38-32 64-72 64h-14zm4 50l54-64 5 5-54 63z' fill='%232563EB'/%3E%3C/svg%3E" />
+  <title>PatchLeaf</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
   <style>
+    @font-face { font-family: "Pixelify Sans"; font-weight: 400 700; src: url("/pixelify-sans.woff2") format("woff2"); }
+    @font-face { font-family: "JetBrains Mono"; font-weight: 400 700; src: url("/jetbrains-mono.woff2") format("woff2"); }
     :root {
-      --bg: #f1f5f9;
-      --surface: #ffffff;
-      --surface-subtle: #f8fafc;
-      --surface-hover: #f1f5f9;
-      --border: #cbd5e1;
-      --border-soft: #e2e8f0;
-      --ink: #0f172a;
-      --ink-muted: #475569;
-      --ink-faint: #64748b;
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --primary-soft: #dbeafe;
-      --primary-ink: #1e40af;
-      --hit-bg: rgba(37, 99, 235, 0.12);
-      --hit-ring: rgba(37, 99, 235, 0.7);
+      --bg: #ebdbb2;
+      --surface: #fbf1c7;
+      --surface-subtle: #f2e5bc;
+      --surface-hover: #e5d5a7;
+      --border: #bdae93;
+      --ink: #3c3836;
+      --ink-muted: #665c54;
+      --primary: #6c782e;
+      --on-primary: #fdf8e1;
+      --primary-hover: #3f4719;
+      --primary-soft: #e3e8c5;
+      --primary-ink: #3f4719;
+      /* Drawn on white paper, so the same in both modes */
+      --hit-bg: rgba(108, 120, 46, 0.16);
+      --hit-ring: #6c782e;
       --locked-bg: rgba(100, 116, 139, 0.12);
       --locked-ring: rgba(100, 116, 139, 0.6);
-      --ok-bg: #f0fdf4;
-      --ok-fg: #166534;
-      --ok-border: #86efac;
-      --warn-bg: #fffbeb;
-      --warn-fg: #92400e;
-      --warn-border: #fcd34d;
-      --err-bg: #fef2f2;
-      --err-fg: #991b1b;
-      --err-border: #fca5a5;
-      --paper-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.06);
-      --float-shadow: 0 10px 30px -5px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+      --ok-bg: #e8edd3;
+      --ok-fg: #3f4719;
+      --ok-border: #bdae93;
+      --warn-bg: #f5e2c0;
+      --warn-fg: #6b4203;
+      --warn-border: #b47109;
+      --err-bg: #f6d8d4;
+      --err-fg: #7c2323;
+      --err-border: #c14a4a;
+      --paper-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 8px 24px rgba(15, 23, 42, 0.08);
+      --float-shadow: 0 10px 30px -5px rgba(60, 56, 54, 0.3), 0 2px 6px rgba(60, 56, 54, 0.12);
     }
     html.dark {
-      --bg: #0f1117;
-      --surface: #161922;
-      --surface-subtle: #1e222e;
-      --surface-hover: #252a38;
-      --border: #2d3343;
-      --border-soft: #252a38;
-      --ink: #f1f5f9;
-      --ink-muted: #94a3b8;
-      --ink-faint: #64748b;
-      --primary: #2563eb;
-      --primary-hover: #3b82f6;
-      --primary-soft: #1e3a8a;
-      --primary-ink: #dbeafe;
-      --ok-bg: #052e16;
-      --ok-fg: #86efac;
-      --ok-border: #166534;
-      --warn-bg: #451a03;
-      --warn-fg: #fde68a;
-      --warn-border: #92400e;
-      --err-bg: #450a0a;
-      --err-fg: #fca5a5;
-      --err-border: #991b1b;
+      color-scheme: dark;
+      --bg: #1d2021;
+      --surface: #282828;
+      --surface-subtle: #32302f;
+      --surface-hover: #3c3836;
+      --border: #504945;
+      --ink: #ebdbb2;
+      --ink-muted: #bdae93;
+      --primary: #a9b665;
+      --on-primary: #1d2021;
+      --primary-hover: #d8e4a8;
+      --primary-soft: #3c4428;
+      --primary-ink: #d8e4a8;
+      --ok-bg: #2a331d;
+      --ok-fg: #d8e4a8;
+      --ok-border: #504945;
+      --warn-bg: #3b2f1b;
+      --warn-fg: #f3d298;
+      --warn-border: #d8a657;
+      --err-bg: #3c1f1e;
+      --err-fg: #f7b2ad;
+      --err-border: #ea6962;
       --paper-shadow: 0 2px 8px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.45);
       --float-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
     }
@@ -66,14 +68,12 @@
     body {
       margin: 0;
       min-height: 100vh;
-      font-family: Inter, system-ui, -apple-system, sans-serif;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
       background: var(--bg);
       color: var(--ink);
       -webkit-font-smoothing: antialiased;
     }
-    code, .mono {
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
+    code { font-family: inherit; }
     svg.ico {
       width: 15px;
       height: 15px;
@@ -96,39 +96,27 @@
       gap: 10px;
       padding: 0 16px;
       background: var(--surface);
-      border-bottom: 1px solid var(--border-soft);
+      border-bottom: 1px solid var(--border);
     }
     .brand {
       display: flex;
       align-items: center;
       gap: 8px;
       font-weight: 600;
-      font-size: 14px;
-      letter-spacing: -0.015em;
+      font-size: 16px;
     }
-    .brand-mark {
-      width: 28px;
-      height: 28px;
-      border-radius: 7px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      overflow: hidden;
-    }
-    .brand-mark svg { width: 28px; height: 28px; display: block; }
-    html.dark .brand-mark svg rect { stroke: #334155; stroke-width: 14; }
+    .brand-mark { width: 28px; height: 28px; }
     .divider {
       width: 1px;
       height: 20px;
-      background: var(--border-soft);
+      background: var(--border);
       margin: 0 2px;
     }
     .file-pill {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 12px;
       color: var(--ink-muted);
       background: var(--surface-subtle);
-      border: 1px solid var(--border-soft);
+      border: 1px solid var(--border);
       padding: 3px 9px;
       border-radius: 9999px;
       max-width: 220px;
@@ -159,10 +147,10 @@
       width: 7px;
       height: 7px;
       border-radius: 9999px;
-      background: #16a34a;
+      background: var(--primary);
       flex-shrink: 0;
     }
-    .dot.editing { background: var(--primary); }
+    .dot.editing { background: var(--warn-border); }
     .toolbar-right { display: flex; align-items: center; gap: 8px; }
 
     button, a.btn {
@@ -175,7 +163,7 @@
       font: inherit;
       font-size: 13px;
       font-weight: 500;
-      border-radius: 7px;
+      border-radius: 2px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--ink);
@@ -185,10 +173,10 @@
     }
     button:hover:not(:disabled), a.btn:hover:not(.disabled) { background: var(--surface-hover); }
     button:disabled, a.btn.disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
-    .btn-primary {
+    .btn-primary, a.btn-primary {
       background: var(--primary);
       border-color: var(--primary);
-      color: #fff;
+      color: var(--on-primary);
     }
     .btn-primary:hover:not(:disabled), a.btn-primary:hover:not(.disabled) {
       background: var(--primary-hover);
@@ -204,7 +192,7 @@
       align-items: center;
       height: 32px;
       border: 1px solid var(--border);
-      border-radius: 7px;
+      border-radius: 2px;
       background: var(--surface);
       overflow: hidden;
     }
@@ -246,7 +234,7 @@
       gap: 10px;
       max-width: 400px;
       padding: 10px 12px;
-      border-radius: 10px;
+      border-radius: 4px;
       border: 1px solid var(--border);
       background: var(--surface);
       box-shadow: var(--float-shadow);
@@ -283,7 +271,7 @@
       width: 22px;
       height: 22px;
       padding: 0;
-      border-radius: 5px;
+      border-radius: 2px;
       cursor: pointer;
     }
     .toast-close:hover { opacity: 1; background: rgba(0, 0, 0, 0.06); }
@@ -303,31 +291,32 @@
 
     /* Empty & Error cards */
     .state-card {
-      width: min(500px, calc(100vw - 32px));
+      width: min(540px, calc(100vw - 32px));
       margin-top: 8vh;
       background: var(--surface);
-      border: 1px solid var(--border-soft);
-      border-radius: 12px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
       padding: 36px 32px 26px;
       text-align: center;
       box-shadow: var(--paper-shadow);
     }
     .state-icon {
-      width: 64px;
-      height: 64px;
-      margin: 0 auto 16px;
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 24px;
       display: flex;
       align-items: center;
       justify-content: center;
+      border-radius: 4px;
+      background: var(--primary-soft);
+      color: var(--primary-ink);
     }
-    .state-icon svg { width: 64px; height: 64px; display: block; }
-    html.dark .state-icon svg rect { stroke: #334155; stroke-width: 10; }
+    .state-icon svg.ico { width: 26px; height: 26px; }
     .state-card h1 {
       margin: 0 0 8px;
-      font-size: 22px;
+      font-size: 26px;
       font-weight: 600;
       line-height: 1.3;
-      letter-spacing: -0.02em;
     }
     .state-card p {
       margin: 0 0 22px;
@@ -347,21 +336,20 @@
       justify-content: center;
       gap: 8px;
       font-size: 12px;
-      color: var(--ink-faint);
+      color: var(--ink-muted);
     }
     .ext-badge {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 11.5px;
       padding: 2px 8px;
-      border-radius: 5px;
-      border: 1px solid var(--border-soft);
+      border-radius: 2px;
+      border: 1px solid var(--border);
       background: var(--surface-subtle);
       color: var(--ink-muted);
     }
     .privacy-note {
       margin-top: 22px;
       padding-top: 16px;
-      border-top: 1px solid var(--border-soft);
+      border-top: 1px solid var(--border);
       display: flex;
       align-items: flex-start;
       gap: 8px;
@@ -370,7 +358,7 @@
       line-height: 1.5;
       color: var(--ink-muted);
     }
-    .privacy-note svg.ico { margin-top: 2px; color: var(--ink-faint); }
+    .privacy-note svg.ico { margin-top: 2px; color: var(--ink-muted); }
 
     /* Loading placeholder card */
     .loader-card {
@@ -385,7 +373,7 @@
       gap: 10px;
       margin-bottom: 6px;
     }
-    .loader-head h1 { font-size: 17px; margin: 0; }
+    .loader-head h1 { font-size: 20px; margin: 0; }
     .spinner {
       width: 18px;
       height: 18px;
@@ -400,9 +388,9 @@
       margin: 20px auto 0;
       width: 100%;
       padding: 22px 24px;
-      border-radius: 6px;
+      border-radius: 2px;
       background: var(--surface-subtle);
-      border: 1px solid var(--border-soft);
+      border: 1px solid var(--border);
       display: flex;
       flex-direction: column;
       gap: 11px;
@@ -410,7 +398,7 @@
     .skel-line {
       height: 10px;
       border-radius: 4px;
-      background: linear-gradient(90deg, var(--border-soft) 25%, var(--surface-hover) 50%, var(--border-soft) 75%);
+      background: linear-gradient(90deg, var(--border) 25%, var(--surface-hover) 50%, var(--border) 75%);
       background-size: 200% 100%;
       animation: shimmer 1.25s ease-in-out infinite;
     }
@@ -435,7 +423,7 @@
       width: 38px;
       height: 38px;
       flex-shrink: 0;
-      border-radius: 10px;
+      border-radius: 4px;
       background: var(--err-bg);
       color: var(--err-fg);
       border: 1px solid var(--err-border);
@@ -443,16 +431,15 @@
       align-items: center;
       justify-content: center;
     }
-    .err-head h1 { font-size: 18px; margin: 0 0 4px; }
+    .err-head h1 { font-size: 20px; margin: 0 0 4px; }
     .err-head p { margin: 0; font-size: 13px; }
     .log-box {
       margin: 18px 0;
       padding: 12px 14px;
-      border-radius: 8px;
+      border-radius: 4px;
       border: 1px solid var(--err-border);
       background: var(--err-bg);
       color: var(--err-fg);
-      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 12px;
       line-height: 1.55;
       white-space: pre-wrap;
@@ -467,12 +454,11 @@
       text-transform: uppercase;
       opacity: 0.85;
       margin-bottom: 5px;
-      font-family: Inter, system-ui, sans-serif;
     }
     .missing-box {
       margin: 18px 0 12px;
       padding: 12px 14px;
-      border-radius: 8px;
+      border-radius: 4px;
       border: 1px solid var(--warn-border);
       background: var(--warn-bg);
       color: var(--warn-fg);
@@ -506,11 +492,10 @@
       overflow-x: auto;
       white-space: nowrap;
       padding: 6px 9px;
-      border-radius: 6px;
+      border-radius: 2px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--ink);
-      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 12px;
     }
     .copy-btn {
@@ -533,7 +518,7 @@
       justify-content: flex-end;
       gap: 8px;
       padding-top: 16px;
-      border-top: 1px solid var(--border-soft);
+      border-top: 1px solid var(--border);
     }
 
     /* Paper sheets — always pure white so preview matches PDF */
@@ -556,7 +541,7 @@
     }
     .hit {
       position: absolute;
-      border-radius: 3px;
+      border-radius: 2px;
       cursor: text;
       transition: background 100ms ease-out, outline-color 100ms ease-out;
     }
@@ -568,7 +553,7 @@
     }
     .hit.selected {
       background: var(--hit-bg);
-      outline: 2px solid var(--primary);
+      outline: 2px solid var(--hit-ring);
     }
     .hit.locked.hover {
       background: var(--locked-bg);
@@ -582,7 +567,7 @@
       width: min(440px, calc(100vw - 24px));
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 4px;
       padding: 14px;
       box-shadow: var(--float-shadow);
       display: none;
@@ -603,14 +588,13 @@
       font-size: 11.5px;
       font-weight: 600;
       padding: 2px 8px;
-      border-radius: 5px;
+      border-radius: 2px;
       background: var(--primary-soft);
       color: var(--primary-ink);
     }
     #pop-loc {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 11.5px;
-      color: var(--ink-faint);
+      color: var(--ink-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -631,14 +615,10 @@
       color: var(--ink);
       background: var(--surface-subtle);
       border: 1px solid var(--border);
-      border-radius: 7px;
+      border-radius: 2px;
     }
     #pop-input { min-height: 76px; resize: vertical; }
-    #pop-img-path {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 12.5px;
-    }
-    #pop-input:focus, #pop-url:focus, #pop-img-path:focus {
+    #pop-input:focus, #pop-url:focus, #pop-img-path:focus, #pop-rule-w:focus, #pop-rule-t:focus {
       outline: 2px solid var(--hit-bg);
       border-color: var(--primary);
       background: var(--surface);
@@ -651,12 +631,11 @@
     .url-input-wrap svg.ico {
       position: absolute;
       left: 9px;
-      color: var(--ink-faint);
+      color: var(--ink-muted);
       pointer-events: none;
     }
     #pop-url {
       padding-left: 30px;
-      font-family: "JetBrains Mono", ui-monospace, monospace;
       font-size: 12.5px;
     }
     .rule-grid {
@@ -670,14 +649,14 @@
       height: 36px;
       padding: 2px;
       border: 1px solid var(--border);
-      border-radius: 7px;
+      border-radius: 2px;
       background: var(--surface);
       cursor: pointer;
     }
     .rule-note {
       margin-top: 8px;
       font-size: 11.5px;
-      color: var(--ink-faint);
+      color: var(--ink-muted);
     }
     .btn-danger {
       margin-top: 10px;
@@ -697,10 +676,16 @@
     }
     .pop-hint {
       font-size: 11.5px;
-      color: var(--ink-faint);
+      color: var(--ink-muted);
       line-height: 1.35;
     }
     .pop-actions { display: flex; gap: 7px; flex-shrink: 0; }
+
+    h1, .brand, button, a.btn, #zoom-label, .supported, .toast.ok, .toast-title,
+    .log-label, .missing-title, .kind-badge, .field-label, .pop-hint {
+      font-family: "Pixelify Sans", "JetBrains Mono", ui-monospace, monospace;
+    }
+    .ext-badge { font-family: "JetBrains Mono", ui-monospace, monospace; }
 
     @media (max-width: 780px) {
       .status { display: none; }
@@ -711,10 +696,8 @@
 <body>
   <header>
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect x="32" y="32" width="448" height="448" rx="112" fill="#0F172A"/><path d="M148 264C148 198 202 148 274 148H284V228H364V256C364 320 314 364 248 364H148Z" fill="#FFFFFF"/><path d="M300 148L364 212H300Z" fill="#FFFFFF"/><path fill-rule="evenodd" clip-rule="evenodd" d="M210 264C210 226 242 200 282 200H296V254C296 292 264 318 224 318H210ZM214 314L268 250L273 255L219 318Z" fill="#2563EB"/></svg>
-      </span>
-      <span>Patchleaf</span>
+      <img class="brand-mark" src="/logo.svg" alt="" />
+      <span>PatchLeaf</span>
     </div>
     <span class="divider"></span>
     <span class="file-pill hidden" id="file-label"></span>
@@ -812,7 +795,7 @@
     const ICON_LOCK = '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
     const ICON_ALERT = '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
     const ICON_CLOSE = '<svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-    const ICON_DOC_EDIT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect x="32" y="32" width="448" height="448" rx="112" fill="#0F172A"/><path d="M148 264C148 198 202 148 274 148H284V228H364V256C364 320 314 364 248 364H148Z" fill="#FFFFFF"/><path d="M300 148L364 212H300Z" fill="#FFFFFF"/><path fill-rule="evenodd" clip-rule="evenodd" d="M210 264C210 226 242 200 282 200H296V254C296 292 264 318 224 318H210ZM214 314L268 250L273 255L219 318Z" fill="#2563EB"/></svg>';
+    const ICON_DOC_EDIT = '<svg class="ico" viewBox="0 0 24 24"><path d="M12 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l5 5v3"/><path d="M14 3v5h5"/><path d="M15 21l.5-2.5 5-5 2 2-5 5z"/></svg>';
     const ICON_FOLDER = '<svg class="ico" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
     const ICON_SHIELD = '<svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
     const ICON_RETRY = '<svg class="ico" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';

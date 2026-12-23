@@ -551,6 +551,15 @@ fn check_request_guards(
     Ok(())
 }
 
+fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    Some(match path {
+        "/logo.svg" => ("image/svg+xml", include_bytes!("../assets/patchleaf-logo.svg")),
+        "/pixelify-sans.woff2" => ("font/woff2", include_bytes!("../assets/fonts/pixelify-sans.woff2")),
+        "/jetbrains-mono.woff2" => ("font/woff2", include_bytes!("../assets/fonts/jetbrains-mono.woff2")),
+        _ => return None,
+    })
+}
+
 fn dispatch(
     req: tiny_http::Request,
     port: u16,
@@ -575,6 +584,13 @@ fn dispatch(
     }
 
     let path = req.url().split('?').next().unwrap_or("/");
+    if *req.method() == Method::Get
+        && let Some((content_type, bytes)) = asset(path)
+    {
+        let ct = Header::from_bytes("Content-Type", content_type).unwrap();
+        let _ = req.respond(Response::from_data(bytes).with_header(ct));
+        return;
+    }
     match (req.method(), path) {
         (Method::Get, "/") => {
             let ct = Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
@@ -774,7 +790,7 @@ mod tests {
         let server = Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
         let (sender, _busy) = std::sync::mpsc::sync_channel(0);
-        for (path, status) in [("/", "200"), ("/api/state", "503")] {
+        for (path, status) in [("/", "200"), ("/logo.svg", "200"), ("/api/state", "503")] {
             let client = std::thread::spawn(move || {
                 let mut stream = std::net::TcpStream::connect(addr).unwrap();
                 stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
@@ -787,6 +803,17 @@ mod tests {
             dispatch(request, addr.port(), &sender);
             client.join().unwrap();
         }
+    }
+
+    #[test]
+    fn ui_assets_are_embedded() {
+        let ui = include_str!("ui.html");
+        for path in ["/logo.svg", "/pixelify-sans.woff2", "/jetbrains-mono.woff2"] {
+            assert!(asset(path).is_some_and(|(_, bytes)| !bytes.is_empty()), "{path}");
+            assert!(ui.contains(path), "{path} unused");
+        }
+        assert!(asset("/api/state").is_none());
+        assert!(!ui.contains("https://fonts."));
     }
 
     #[test]
