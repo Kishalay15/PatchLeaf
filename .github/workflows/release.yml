@@ -98,3 +98,13 @@ jobs:
           done
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$GITHUB_REF_NAME" "${assets[@]}"
           gh release edit "$GITHUB_REF_NAME" --draft=false
+      - name: Keep only the two newest releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Tags stay, so old source code remains available
+          gh release list --limit 100 --exclude-drafts --exclude-pre-releases --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[2:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes </dev/null; done
