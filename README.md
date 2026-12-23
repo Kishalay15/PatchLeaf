@@ -22,11 +22,13 @@ No cloud. No accounts. No Electron bloat. Just one Rust binary that opens in you
   - Unlocks `upper(title)` / `lower(title)` headings (e.g. `#r-section("PROJECTS")`)
   - Resolves detached macro string args (e.g. `#strong(org)` / `#emph(dates)`)
 - **Inline link editing** — update link text **and** URL atomically (`#link(...)` and `\href{...}{...}`)
-- **Image replacement (`.typ` & `.tex`)** — click any image to type a path or pick a new image (external files are copied beside your document automatically)
+- **Image replacement (`.typ` & `.tex`)** — click any image to type a path or pick a new image (external files are copied beside your document on Save, with a unique suffix if the name is taken)
 - **Safe by design** —
   - Automatic escaping of Typst & LaTeX special characters
   - Dry-run compilation in memory *before* writing disk (`-no-shell-escape` for LaTeX)
   - Atomic saves + automatic `.bak` backup on first edit + instant **Undo**
+  - If another editor saves during compilation, reload before retrying. If a competing save lands during replacement, Patchleaf reports the path of the recovered version. Keep it until you have merged your changes.
+  - Document operations run one at a time. The page stays available and overlapping requests receive HTTP 503. Retry after the current operation finishes.
   - Strict localhost `Host`, `Origin`, `Sec-Fetch-Site`, custom header (`X-Patchleaf`), CSP, and path-traversal guards
 - **One-click PDF export** — download the freshly compiled PDF anytime
 

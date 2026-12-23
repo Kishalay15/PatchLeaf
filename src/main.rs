@@ -12,10 +12,11 @@ struct EditPayload {
     edit: EditRequest,
     #[serde(default)]
     link_edit: Option<EditRequest>,
+    image_id: Option<u64>,
 }
-use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
+use tempfile::NamedTempFile;
 use std::path::{Path, PathBuf};
 
 const MAX_BODY: u64 = 1024 * 1024;
@@ -36,6 +37,7 @@ pub struct PagePayload {
 pub struct StateResponse {
     pub file: Option<String>,
     pub can_undo: bool,
+    pub recovery: Option<String>,
     pub pages: Vec<PagePayload>,
 }
 
@@ -46,9 +48,10 @@ enum DocBackend {
 
 pub struct AppState {
     backend: Option<DocBackend>,
-    undo: Vec<(PathBuf, String)>,
-    backed_up: HashSet<PathBuf>,
+    undo: Vec<(PathBuf, String, String)>,
     pending_open: Option<PathBuf>,
+    image_id: u64,
+    pending_image: Option<PathBuf>,
 }
 
 fn load_backend(main_path: PathBuf) -> Result<DocBackend, String> {
@@ -68,8 +71,9 @@ impl AppState {
         Self {
             backend: None,
             undo: Vec::new(),
-            backed_up: HashSet::new(),
             pending_open: None,
+            image_id: 0,
+            pending_image: None,
         }
     }
 
@@ -77,8 +81,9 @@ impl AppState {
         Ok(Self {
             backend: Some(load_backend(main_path)?),
             undo: Vec::new(),
-            backed_up: HashSet::new(),
             pending_open: None,
+            image_id: 0,
+            pending_image: None,
         })
     }
 
@@ -94,17 +99,17 @@ impl AppState {
     pub fn open_pending(&mut self) -> Result<StateResponse, String> {
         let path = self
             .pending_open
-            .take()
+            .clone()
             .ok_or_else(|| "no file selected".to_string())?;
         self.open_file(path)
     }
 
     pub fn open_file(&mut self, main_path: PathBuf) -> Result<StateResponse, String> {
-        let backend = load_backend(main_path)?;
-        self.backend = Some(backend);
-        self.undo.clear();
-        self.backed_up.clear();
-        self.state()
+        let mut candidate = Self::new(main_path)?;
+        let preview = candidate.state()?;
+        candidate.image_id = self.image_id;
+        *self = candidate;
+        Ok(preview)
     }
 
     pub fn state(&self) -> Result<StateResponse, String> {
@@ -112,37 +117,27 @@ impl AppState {
             return Ok(StateResponse {
                 file: None,
                 can_undo: false,
+                recovery: None,
                 pages: Vec::new(),
             });
         };
         let (file, pages) = match backend {
             DocBackend::Typst(world) => {
                 let doc = world.compile().map_err(|e| e.join("\n"))?;
-                let mut all_regions = extract_edit_regions(&doc, world);
                 let svg_opts = SvgOptions::default();
-                let pages = doc
+                let mut pages: Vec<_> = doc
                     .pages()
                     .iter()
-                    .enumerate()
-                    .map(|(idx, page)| {
-                        let mut regions = Vec::new();
-                        let mut keep = Vec::new();
-                        for r in all_regions.drain(..) {
-                            if r.page == idx {
-                                regions.push(r);
-                            } else {
-                                keep.push(r);
-                            }
-                        }
-                        all_regions = keep;
-                        PagePayload {
-                            width: page.frame.width().to_pt(),
-                            height: page.frame.height().to_pt(),
-                            svg: typst_svg::svg(page, &svg_opts),
-                            regions,
-                        }
+                    .map(|page| PagePayload {
+                        width: page.frame.width().to_pt(),
+                        height: page.frame.height().to_pt(),
+                        svg: typst_svg::svg(page, &svg_opts),
+                        regions: Vec::new(),
                     })
                     .collect();
+                for region in extract_edit_regions(&doc, world) {
+                    pages[region.page].regions.push(region);
+                }
                 (world.main_rel().to_string(), pages)
             }
             DocBackend::Latex(world) => (world.main_rel().to_string(), world.compile_pages(None)?),
@@ -151,19 +146,49 @@ impl AppState {
         Ok(StateResponse {
             file: Some(file),
             can_undo: !self.undo.is_empty(),
+            recovery: None,
             pages,
         })
     }
 
     pub fn edit(&mut self, req: EditRequest) -> Result<StateResponse, String> {
-        self.edit_pair(req, None)
+        self.edit_pair(req, None, None)
+    }
+
+    fn pick_image(&mut self, src: PathBuf) -> Result<(String, Option<u64>), String> {
+        self.pending_image = None;
+        let root = self.root_dir().ok_or("no file open")?;
+        if let Ok(rel) = src.strip_prefix(root) {
+            return Ok((rel.to_string_lossy().into_owned(), None));
+        }
+        let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid image name")?;
+        let ext = src.extension().and_then(|x| x.to_str()).unwrap_or_default();
+        if !IMAGE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
+            return Err("unsupported image extension".into());
+        }
+        self.image_id += 1;
+        let selection = (name.to_owned(), Some(self.image_id));
+        self.pending_image = Some(src);
+        Ok(selection)
     }
 
     pub fn edit_pair(
         &mut self,
-        req: EditRequest,
+        mut req: EditRequest,
         link_edit: Option<EditRequest>,
+        image_id: Option<u64>,
     ) -> Result<StateResponse, String> {
+        let image = if let Some(id) = image_id {
+            let src = self.pending_image.as_ref().filter(|p| {
+                id == self.image_id && p.file_name() == Some(req.new_text.as_ref())
+            }).ok_or("image selection expired, pick the image again")?;
+            let root = self.root_dir().ok_or("no file open")?;
+            let copy = import_image(src, root).map_err(|e| format!("cannot import image: {e}"))?;
+            req.new_text = copy.path().file_name().unwrap().to_string_lossy().into_owned();
+            Some(copy)
+        } else {
+            None
+        };
         let backend = self
             .backend
             .as_mut()
@@ -222,26 +247,25 @@ impl AppState {
             }
         };
 
-        if self.backed_up.insert(path.clone()) {
-            let mut bak = path.clone().into_os_string();
-            bak.push(".bak");
-            let bak_path = PathBuf::from(bak);
-            if !bak_path.exists() {
-                fs::write(&bak_path, &old)
-                    .map_err(|e| format!("cannot write backup {}: {e}", bak_path.display()))?;
-            }
+        let recovery = write_atomic(&path, &old, &patched)
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        if let Some(mut copy) = image {
+            copy.disable_cleanup(true);
+            self.pending_image = None;
         }
-        write_atomic(&path, &patched)?;
-        self.undo.push((path, old));
-        if let Some((file, pages)) = cached {
+        self.undo.push((path, old, patched));
+        let mut preview = if let Some((file, pages)) = cached {
             Ok(StateResponse {
                 file: Some(file),
+                recovery: None,
                 can_undo: !self.undo.is_empty(),
                 pages,
             })
         } else {
             self.state()
-        }
+        }?;
+        preview.recovery = recovery;
+        Ok(preview)
     }
 
     pub fn root_dir(&self) -> Option<&Path> {
@@ -252,13 +276,16 @@ impl AppState {
     }
 
     pub fn undo(&mut self) -> Result<StateResponse, String> {
-        let (path, prev) = self
+        let (path, prev, saved) = self
             .undo
             .last()
             .ok_or_else(|| "nothing to undo".to_string())?;
-        write_atomic(path, prev)?;
+        let recovery = write_atomic(path, saved, prev)
+            .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
         self.undo.pop();
-        self.state()
+        let mut preview = self.state()?;
+        preview.recovery = recovery;
+        Ok(preview)
     }
 
     pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
@@ -277,12 +304,130 @@ impl AppState {
     }
 }
 
-fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
-    let mut tmp = path.to_path_buf().into_os_string();
-    tmp.push(".patchleaf.tmp");
-    let tmp_path = PathBuf::from(tmp);
-    fs::write(&tmp_path, content).map_err(|e| format!("write failed: {e}"))?;
-    fs::rename(&tmp_path, path).map_err(|e| format!("rename failed: {e}"))
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "svg", "webp", "gif"];
+
+fn import_image(src: &Path, root: &Path) -> io::Result<NamedTempFile> {
+    let mut input = fs::File::open(src)?;
+    let mut copy = tempfile::Builder::new()
+        .prefix(src.file_name().unwrap())
+        .rand_bytes(0)
+        .tempfile_in(root)
+        .or_else(|e| {
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+            tempfile::Builder::new()
+                .prefix(&format!("{}-", src.file_stem().unwrap().to_string_lossy()))
+                .suffix(&format!(".{}", src.extension().unwrap().to_string_lossy()))
+                .tempfile_in(root)
+        })?;
+    io::copy(&mut input, &mut copy)?;
+    copy.as_file().sync_all()?;
+    Ok(copy)
+}
+
+fn write_atomic(path: &Path, expected: &str, content: &str) -> io::Result<Option<String>> {
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut next = tempfile::Builder::new().prefix(".patchleaf-save-").tempfile_in(dir)?;
+    next.write_all(content.as_bytes())?;
+    let source = fs::File::options().read(true).write(true).open(path)?;
+    source.try_lock()?;
+    next.as_file().set_permissions(source.metadata()?.permissions())?;
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    let bak = PathBuf::from(bak);
+    let backup = if bak.try_exists()? {
+        if !bak.symlink_metadata()?.is_file() {
+            return Err(io::Error::other("backup path is not a regular file"));
+        }
+        None
+    } else {
+        let mut copy = NamedTempFile::new_in(dir)?;
+        copy.write_all(expected.as_bytes())?;
+        copy.as_file().sync_all()?;
+        Some(copy)
+    };
+    next.as_file().sync_all()?;
+    // Other editors can ignore advisory locks or replace the file by rename.
+    #[cfg(unix)]
+    let current = fs::read(path)?;
+    #[cfg(not(unix))]
+    let current = {
+        let mut bytes = Vec::new();
+        (&source).read_to_end(&mut bytes)?;
+        bytes
+    };
+    if current != expected.as_bytes() {
+        return Err(io::Error::other("file changed on disk, reload before editing"));
+    }
+    if let Some(copy) = backup {
+        copy.persist_noclobber(bak)?;
+    }
+    publish(path, next, expected, source)
+}
+
+// Capture the exact version displaced by the replacement, even after a racing rename.
+fn publish(
+    path: &Path,
+    next: NamedTempFile,
+    expected: &str,
+    source: fs::File,
+) -> io::Result<Option<String>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, next.path(), CWD, path, RenameFlags::EXCHANGE)?;
+        let mut next = next;
+        next.disable_cleanup(true);
+        drop(source);
+        if fs::read(next.path()).as_deref().ok() != Some(expected.as_bytes()) {
+            return Ok(Some(next.path().display().to_string()));
+        }
+        next.disable_cleanup(false);
+        Ok(None)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let backup = tempfile::Builder::new()
+            .prefix(".patchleaf-recovery-")
+            .tempdir_in(path.parent().unwrap())?;
+        let old = backup.path().join("previous");
+        // SAFETY: all paths are NUL terminated and alive for the duration of the call.
+        let ok = unsafe {
+            ReplaceFileW(
+                wide(path).as_ptr(),
+                wide(next.path()).as_ptr(),
+                wide(&old).as_ptr(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            if old.try_exists().unwrap_or(true) {
+                return Err(io::Error::other(format!(
+                    "{err}. Check {}",
+                    backup.keep().display()
+                )));
+            }
+            return Err(err);
+        }
+        drop(source);
+        if fs::read(&old).as_deref().ok() != Some(expected.as_bytes()) {
+            let _ = backup.keep();
+            return Ok(Some(old.display().to_string()));
+        }
+        Ok(None)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        next.persist(path)?;
+        Ok(None)
+    }
 }
 
 fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -357,25 +502,27 @@ fn check_request_guards(
     Ok(())
 }
 
-fn handle_request(
-    app: &mut AppState,
-    req: &mut tiny_http::Request,
+fn dispatch(
+    req: tiny_http::Request,
     port: u16,
-) -> Response<std::io::Cursor<Vec<u8>>> {
+    worker: &std::sync::mpsc::SyncSender<tiny_http::Request>,
+) {
+    use std::sync::mpsc::TrySendError;
     let method_str = match req.method() {
         Method::Post => "POST",
         Method::Get => "GET",
         _ => "OTHER",
     };
     if let Err(msg) = check_request_guards(
-        header_val(req, "Host"),
-        header_val(req, "Origin"),
-        header_val(req, "Sec-Fetch-Site"),
-        header_val(req, "X-Patchleaf"),
+        header_val(&req, "Host"),
+        header_val(&req, "Origin"),
+        header_val(&req, "Sec-Fetch-Site"),
+        header_val(&req, "X-Patchleaf"),
         method_str,
         port,
     ) {
-        return err_response(403, msg);
+        let _ = req.respond(err_response(403, msg));
+        return;
     }
 
     let path = req.url().split('?').next().unwrap_or("/");
@@ -388,11 +535,27 @@ fn handle_request(
             )
             .unwrap();
             let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
-            Response::from_data(include_str!("ui.html").as_bytes().to_vec())
+            let response = Response::from_data(include_str!("ui.html").as_bytes().to_vec())
                 .with_header(ct)
                 .with_header(csp)
-                .with_header(nosniff)
+                .with_header(nosniff);
+            let _ = req.respond(response);
         }
+        _ => match worker.try_send(req) {
+            Ok(()) => {}
+            Err(TrySendError::Full(req)) | Err(TrySendError::Disconnected(req)) => {
+                let _ = req.respond(err_response(503, "Document busy. Retry shortly.".into()));
+            }
+        },
+    }
+}
+
+fn handle_request(
+    app: &mut AppState,
+    req: &mut tiny_http::Request,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let path = req.url().split('?').next().unwrap_or("/");
+    match (req.method(), path) {
         (Method::Get, "/api/state") => match app.state() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
             Err(e) => err_response(500, e),
@@ -414,7 +577,7 @@ fn handle_request(
                 Ok(v) => v,
                 Err(e) => return err_response(400, format!("invalid json: {e}")),
             };
-            match app.edit_pair(payload.edit, payload.link_edit) {
+            match app.edit_pair(payload.edit, payload.link_edit, payload.image_id) {
                 Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
                 Err(e) => err_response(400, e),
             }
@@ -458,25 +621,18 @@ fn handle_request(
             };
             let picked = rfd::FileDialog::new()
                 .set_title("Choose Image")
-                .add_filter("Images", &["png", "jpg", "jpeg", "svg", "webp", "gif"])
+                .add_filter("Images", IMAGE_EXTENSIONS)
                 .set_directory(&root)
                 .pick_file();
             let Some(src_path) = picked else {
                 return json_response(200, serde_json::json!({ "cancelled": true }).to_string());
             };
-            let rel = if let Ok(r) = src_path.strip_prefix(&root) {
-                r.to_string_lossy().into_owned()
-            } else {
-                let Some(name) = src_path.file_name() else {
-                    return err_response(400, "invalid image path".into());
-                };
-                let dest = root.join(name);
-                if let Err(e) = fs::copy(&src_path, &dest) {
-                    return err_response(400, format!("failed to copy image: {e}"));
-                }
-                name.to_string_lossy().into_owned()
-            };
-            json_response(200, serde_json::json!({ "path": rel }).to_string())
+            match app.pick_image(src_path) {
+                Ok((path, image_id)) => json_response(200, serde_json::json!({
+                    "path": path, "image_id": image_id
+                }).to_string()),
+                Err(e) => err_response(400, e),
+            }
         }
         (Method::Post, "/api/undo") => match app.undo() {
             Ok(st) => json_response(200, serde_json::to_string(&st).unwrap()),
@@ -524,8 +680,15 @@ fn main() {
     if !no_open {
         let _ = webbrowser::open(&url);
     }
-    for mut req in server.incoming_requests() {
-        let resp = handle_request(&mut app, &mut req, bound_port);
+    // Keep dialogs on the main thread and never queue stale edits behind a compile.
+    let (worker, requests) = std::sync::mpsc::sync_channel(0);
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            dispatch(req, bound_port, &worker);
+        }
+    });
+    for mut req in requests {
+        let resp = handle_request(&mut app, &mut req);
         let _ = req.respond(resp);
     }
 }
@@ -543,6 +706,202 @@ mod tests {
         let file = dir.join("doc.typ");
         fs::write(&file, content).unwrap();
         (dir, file)
+    }
+
+    #[test]
+    fn busy_document_still_serves_ui_and_rejects_overlapping_work() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let (sender, _busy) = std::sync::mpsc::sync_channel(0);
+        for (path, status) in [("/", "200"), ("/api/state", "503")] {
+            let client = std::thread::spawn(move || {
+                let mut stream = std::net::TcpStream::connect(addr).unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+            });
+            let request = server.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+            dispatch(request, addr.port(), &sender);
+            client.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn safety_last_instant_external_change_survives_replacement() {
+        let (dir, file) = tmp_doc("racing", "Original");
+        let source = fs::File::open(&file).unwrap();
+        source.try_lock().unwrap();
+        let mut next = NamedTempFile::new_in(&dir).unwrap();
+        next.write_all(b"Patchleaf").unwrap();
+        let mut outside = NamedTempFile::new_in(&dir).unwrap();
+        outside.write_all(b"External").unwrap();
+        outside.persist(&file).unwrap();
+        let recovery = publish(&file, next, "Original", source).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Patchleaf");
+        assert_eq!(fs::read_to_string(recovery).unwrap(), "External");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn safety_stale_save_and_locked_file_are_rejected() {
+        let (dir, file) = tmp_doc("stale", "External");
+        assert!(write_atomic(&file, "Hello", "World").is_err());
+        let lock = fs::File::open(&file).unwrap();
+        lock.try_lock().unwrap();
+        assert!(write_atomic(&file, "External", "World").is_err());
+        drop(lock);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "External");
+        assert!(!dir.join("doc.typ.bak").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn safety_image_import_is_deferred_exclusive_and_retryable() {
+        let (dir, file) = tmp_doc("image", r#"#image("logo.svg")"#);
+        let other = tempfile::tempdir().unwrap();
+        let src = other.path().join("logo.svg");
+        let logo = dir.join("logo.svg");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
+        fs::write(&logo, svg).unwrap();
+        fs::write(&src, svg.replace("10", "20")).unwrap();
+        let mut app = AppState::new(file.clone()).unwrap();
+        assert_eq!(app.pick_image(logo.clone()).unwrap().1, None);
+        let (name, id) = app.pick_image(src.clone()).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_to_string(&logo).unwrap(), svg);
+        let mut edit = EditRequest {
+            file: "doc.typ".into(),
+            start: 7,
+            end: 17,
+            kind: SpanKind::StringLiteral,
+            expected_old: "stale".into(),
+            new_text: name,
+        };
+        assert!(app.edit_pair(edit.clone(), None, id).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        edit.expected_old = r#""logo.svg""#.into();
+        app.edit_pair(edit, None, id).unwrap();
+        let saved = fs::read_to_string(file).unwrap();
+        let imported = saved.split('"').nth(1).unwrap();
+        assert_ne!(imported, "logo.svg");
+        assert_eq!(fs::read(dir.join(imported)).unwrap(), fs::read(src).unwrap());
+        assert_eq!(fs::read_to_string(logo).unwrap(), svg);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn typst_preview_preserves_region_order_across_blank_pages() {
+        let src = "Alpha\n\nBeta\n#pagebreak()\n#pagebreak()\nGamma";
+        let (dir, file) = tmp_doc("pages", src);
+        let pages = AppState::new(file).unwrap().state().unwrap().pages;
+        assert_eq!(pages.len(), 3);
+        let regions: Vec<_> = pages
+            .iter()
+            .enumerate()
+            .flat_map(|(index, page)| {
+                page.regions.iter().map(move |region| {
+                    assert_eq!(region.page, index);
+                    (index, region.text.as_str())
+                })
+            })
+            .collect();
+        assert_eq!(regions, [(0, "Alpha"), (0, "Beta"), (2, "Gamma")]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_failed_open_preserves_undo_and_can_retry() {
+        let (dir, file) = tmp_doc("recover", "Hello");
+        let mut app = AppState::new(file.clone()).unwrap();
+        app.edit(safety_edit()).unwrap();
+        let other = dir.join("other.typ");
+        fs::write(&other, "#let x = (").unwrap();
+        app.set_pending_open(other.clone());
+        assert!(app.open_pending().is_err());
+        let old = app.state().unwrap();
+        assert_eq!(old.file.as_deref(), Some("doc.typ"));
+        assert!(old.can_undo);
+        app.undo().unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "Hello");
+        app.edit(safety_edit()).unwrap();
+        fs::write(other, "Repaired").unwrap();
+        let new = app.open_pending().unwrap();
+        assert_eq!(new.file.as_deref(), Some("other.typ"));
+        assert!(!new.can_undo);
+        assert!(app.open_pending().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn safety_edit() -> EditRequest {
+        EditRequest {
+            file: "doc.typ".into(),
+            start: 0,
+            end: 5,
+            kind: SpanKind::MarkupText,
+            expected_old: "Hello".into(),
+            new_text: "World".into(),
+        }
+    }
+
+    #[test]
+    fn safety_undo_keeps_external_changes_and_history() {
+        let (dir, file) = tmp_doc("conflict", "Hello");
+        let mut app = AppState::new(file.clone()).unwrap();
+        app.edit(safety_edit()).unwrap();
+        fs::write(&file, "External").unwrap();
+        assert!(app.undo().is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "External");
+        fs::write(&file, "World").unwrap();
+        app.undo().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn safety_backup_failure_is_retryable() {
+        let (dir, file) = tmp_doc("backup", "Hello");
+        let mut app = AppState::new(file.clone()).unwrap();
+        let bak = dir.join("doc.typ.bak");
+        fs::create_dir(&bak).unwrap();
+        assert!(app.edit(safety_edit()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Hello");
+        assert!(app.undo.is_empty());
+        fs::remove_dir(&bak).unwrap();
+        app.edit(safety_edit()).unwrap();
+        assert_eq!(fs::read_to_string(bak).unwrap(), "Hello");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn safety_preserves_existing_files() {
+        let (dir, file) = tmp_doc("existing", "Hello");
+        let tmp = dir.join("doc.typ.patchleaf.tmp");
+        let bak = dir.join("doc.typ.bak");
+        fs::write(&tmp, "unrelated").unwrap();
+        fs::write(&bak, "original").unwrap();
+        AppState::new(file).unwrap().edit(safety_edit()).unwrap();
+        assert_eq!(fs::read_to_string(tmp).unwrap(), "unrelated");
+        assert_eq!(fs::read_to_string(bak).unwrap(), "original");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safety_private_source_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, file) = tmp_doc("private", "Hello");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut app = AppState::new(file.clone()).unwrap();
+        app.edit(safety_edit()).unwrap();
+        for path in [&file, &dir.join("doc.typ.bak")] {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        app.undo().unwrap();
+        assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

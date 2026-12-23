@@ -822,6 +822,7 @@
     let loading = null;
     let zoom = 1.35;
     let activeRegion = null;
+    let pickedImage = null;
     let blobUrls = [];
 
     const $ = (id) => document.getElementById(id);
@@ -1047,7 +1048,19 @@
         retryBtn.type = 'button';
         retryBtn.className = 'btn-primary';
         retryBtn.innerHTML = `${ICON_RETRY}<span>Retry</span>`;
-        retryBtn.addEventListener('click', loadState);
+        retryBtn.addEventListener('click', loadError.pending
+          ? () => openPending(loadError.file)
+          : loadState);
+        if (state?.file) {
+          const back = document.createElement('button');
+          back.type = 'button';
+          back.textContent = `Back to ${state.file}`;
+          back.addEventListener('click', () => {
+            loadError = null;
+            render();
+          });
+          actions.appendChild(back);
+        }
         actions.appendChild(openBtn);
         actions.appendChild(retryBtn);
 
@@ -1151,6 +1164,7 @@
 
     function openEditor(region, anchorEl) {
       activeRegion = region;
+      pickedImage = null;
       setSelected(region.id);
       updateStatus(true);
 
@@ -1267,6 +1281,9 @@
           expected_old: activeRegion.raw,
           new_text: newText,
         };
+        if (activeRegion.is_image && pickedImage?.path === newText) {
+          body.image_id = pickedImage.image_id;
+        }
         if (link && $('pop-url').value !== link.url) {
           body.link_edit = {
             file: activeRegion.file,
@@ -1288,14 +1305,18 @@
         const data = await res.json();
         if (!res.ok) {
           const hintCmd = data.missing && data.missing[0] ? `\nInstall: ${data.missing[0].command}` : '';
-          showToast(`${data.error || 'Edit rejected'}${hintCmd}\nYour file was not changed.`, 'err', 'Could not save edit');
+          showToast(`${data.error || 'Edit rejected'}${hintCmd}`, 'err', 'Could not save edit');
           return;
         }
         loadError = null;
         state = data;
         closeEditor();
         render();
-        showToast('Saved & recompiled', 'ok');
+        if (data.recovery) {
+          showToast('External changes preserved at ' + data.recovery, 'err', 'Saved during another edit');
+        } else {
+          showToast('Saved & recompiled', 'ok');
+        }
       } catch (err) {
         showToast(`Network error: ${err}`, 'err', 'Could not save edit');
       } finally {
@@ -1312,21 +1333,23 @@
         });
         const picked = await pickRes.json();
         if (!pickRes.ok) {
-          loading = null;
-          loadError = { file: '', message: picked.error || 'Failed to open file picker.' };
-          state = null;
-          closeEditor();
-          render();
+          showToast(picked.error || 'Failed to open file picker.', 'err', 'Could not open file');
           return;
         }
-        if (picked.cancelled) return;
-
-        // Immediately show skeleton loader while backend compiles the chosen file.
-        closeEditor();
-        loadError = null;
-        loading = { file: picked.file || '' };
+        if (!picked.cancelled) return openPending(picked.file);
+      } catch (err) {
+        loading = null;
+        showToast(`Network error: ${err}`, 'err', 'Could not open file');
         render();
+      }
+    }
 
+    async function openPending(file) {
+      closeEditor();
+      loadError = null;
+      loading = { file };
+      render();
+      try {
         const res = await fetch('/api/open', {
           method: 'POST',
           headers: { 'X-Patchleaf': '1' },
@@ -1335,11 +1358,11 @@
         loading = null;
         if (!res.ok) {
           loadError = {
-            file: data.file || picked.file || '',
+            file: data.file || file,
+            pending: true,
             message: data.error || 'Failed to open file.',
             missing: data.missing || [],
           };
-          state = null;
           render();
           return;
         }
@@ -1348,7 +1371,7 @@
       } catch (err) {
         loading = null;
         showToast(`Network error: ${err}`, 'err', 'Could not open file');
-        render();
+        await loadState();
       }
     }
 
@@ -1389,6 +1412,7 @@
     });
     $('open-btn').addEventListener('click', openFile);
     $('pop-pick-img').addEventListener('click', async () => {
+      const region = activeRegion;
       try {
         const res = await fetch('/api/pick-image', {
           method: 'POST',
@@ -1396,7 +1420,10 @@
         });
         const data = await res.json();
         if (!res.ok) { showToast(data.error || 'Failed to pick image', 'err', 'Image picker error'); return; }
-        if (!data.cancelled && data.path) $('pop-img-path').value = data.path;
+        if (!data.cancelled && data.path && activeRegion === region) {
+          pickedImage = data;
+          $('pop-img-path').value = data.path;
+        }
       } catch (err) {
         showToast(`Network error: ${err}`, 'err', 'Image picker error');
       }
@@ -1443,7 +1470,11 @@
         state = data;
         closeEditor();
         render();
-        showToast('Undone', 'ok');
+        if (data.recovery) {
+          showToast('External changes preserved at ' + data.recovery, 'err', 'Saved during another edit');
+        } else {
+          showToast('Undone', 'ok');
+        }
       } catch (err) {
         showToast(`Network error: ${err}`, 'err', 'Undo failed');
       }

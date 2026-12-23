@@ -6,14 +6,50 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::io::{self, Read, Seek};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn run_tool(cmd: &mut Command, timeout: Duration) -> io::Result<(ExitStatus, Vec<u8>)> {
+    // A pipe can fill while we wait, or stay open in a grandchild.
+    let mut output = tempfile::tempfile()?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                let _ = child.kill();
+                child.wait()?;
+                result?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("timed out after {} seconds", timeout.as_secs_f32()),
+                ));
+            }
+        }
+    };
+    output.rewind()?;
+    let mut bytes = Vec::new();
+    output.read_to_end(&mut bytes)?;
+    Ok((status, bytes))
+}
 
 pub struct LatexWorld {
     main_path: PathBuf,
     root: PathBuf,
     main_rel: String,
-    engine: &'static str,
 }
 
 impl LatexWorld {
@@ -29,13 +65,10 @@ impl LatexWorld {
             .ok_or_else(|| "main file has no name".to_string())?
             .to_string_lossy()
             .into_owned();
-        let src = fs::read_to_string(&canon).map_err(|e| format!("cannot read {main_rel}: {e}"))?;
-        let engine = detect_engine(&src);
         Ok(Self {
             main_path: canon,
             root,
             main_rel,
-            engine,
         })
     }
 
@@ -81,13 +114,16 @@ impl LatexWorld {
         &self,
         override_text: Option<&str>,
         extra_override: Option<(&str, &str)>,
-    ) -> Result<(PathBuf, PathBuf, String), String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp = std::env::temp_dir().join(format!("patchleaf_texbuild_{nanos}"));
-        fs::create_dir_all(&tmp).map_err(|e| format!("cannot create temp dir: {e}"))?;
+    ) -> Result<(tempfile::TempDir, PathBuf, String), String> {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let build = builder.prefix("patchleaf_texbuild_").tempdir()
+            .map_err(|e| format!("cannot create temp dir: {e}"))?;
+        let tmp = build.path();
 
         let src_text = match override_text {
             Some(s) => s.to_string(),
@@ -117,25 +153,13 @@ impl LatexWorld {
         // shortcut: skip doomed pdflatex run when mathptmx/times TFM metrics are absent locally
         // (avoids ~45s mktextfm stalls); temp-only NimbusRoman swap keeps original .tex untouched.
         if engine == "pdflatex"
-            && !has_ptmr7t_tfm()
             && let Some(patched_tmp) = mathptmx_to_nimbus_fallback(&src_text)
+            && !has_ptmr7t_tfm()?
         {
             fs::write(&tex_in_tmp, &patched_tmp)
                 .map_err(|e| format!("cannot write fallback temp tex: {e}"))?;
             engine = "xelatex";
         }
-
-        let out = Command::new(engine)
-            .current_dir(&self.root)
-            .env("TEXINPUTS", &texinputs)
-            .arg("-no-shell-escape")
-            .arg("-interaction=nonstopmode")
-            .arg("-synctex=1")
-            .arg(format!("-output-directory={}", tmp.display()))
-            .arg(&tex_in_tmp)
-            .output()
-            .map_err(|e| format!("failed to run {engine}: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
 
         let stem = Path::new(&self.main_rel)
             .file_stem()
@@ -143,25 +167,68 @@ impl LatexWorld {
             .to_string_lossy();
         let pdf_path = tmp.join(format!("{stem}.pdf"));
 
-        let has_real_error = stdout.lines().any(|l| {
-            l.starts_with("! ") && !l.contains("pzdr")
-        });
-        if has_real_error || !pdf_path.exists() || fs::metadata(&pdf_path).map(|m| m.len()).unwrap_or(0) == 0 {
-            let _ = fs::remove_dir_all(&tmp);
-            let excerpt: Vec<&str> = stdout
+        let toc_path = tmp.join(format!("{stem}.toc"));
+        let mut previous_toc = Vec::new();
+        const MAX_PASSES: usize = 3;
+        for pass in 1..=MAX_PASSES {
+            let (status, stdout) = run_tool(
+                Command::new(engine)
+                    .current_dir(&self.root)
+                    .env("TEXINPUTS", &texinputs)
+                    .arg("-no-shell-escape")
+                    .arg("-interaction=nonstopmode")
+                    .arg(format!("-output-directory={}", tmp.display()))
+                    .arg(&tex_in_tmp),
+                TOOL_TIMEOUT,
+            )
+            .map_err(|e| format!("failed to run {engine}: {e}"))?;
+            let stdout = String::from_utf8_lossy(&stdout);
+
+            let has_real_error = stdout
                 .lines()
-                .filter(|l| l.starts_with("! ") || l.contains("Undefined") || l.contains("Emergency stop"))
-                .take(6)
-                .collect();
-            let msg = if excerpt.is_empty() {
-                format!("{engine} failed to produce PDF (exit {:?})", out.status.code())
-            } else {
-                format!("{engine} error:\n{}", excerpt.join("\n"))
+                .any(|l| l.starts_with("! ") && !l.contains("pzdr"));
+            if has_real_error
+                || !pdf_path.exists()
+                || fs::metadata(&pdf_path).map(|m| m.len()).unwrap_or(0) == 0
+            {
+                let excerpt: Vec<&str> = stdout
+                    .lines()
+                    .filter(|l| {
+                        l.starts_with("! ")
+                            || l.contains("Undefined")
+                            || l.contains("Emergency stop")
+                    })
+                    .take(6)
+                    .collect();
+                let msg = if excerpt.is_empty() {
+                    format!("{engine} failed to produce PDF (exit {:?})", status.code())
+                } else {
+                    format!("{engine} error:\n{}", excerpt.join("\n"))
+                };
+                return Err(msg);
+            }
+            // A table of contents can change without a cross-reference warning.
+            let toc = match fs::read(&toc_path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(format!("cannot read table of contents: {e}")),
             };
-            return Err(msg);
+            let rerun = stdout.contains("Rerun to get cross-references right")
+                || stdout.contains("Rerun to get outlines right")
+                || stdout.contains("Rerun to get citations correct");
+            if !rerun && toc == previous_toc {
+                break;
+            }
+            if pass == MAX_PASSES {
+                return Err(format!(
+                    "{engine} output did not stabilize after {MAX_PASSES} passes"
+                ));
+            }
+            previous_toc = toc;
+            // A failed pass must never reuse the previous PDF.
+            fs::remove_file(&pdf_path).map_err(|e| format!("cannot replace temp PDF: {e}"))?;
         }
-        let _ = self.engine; // kept for future info display
-        Ok((tmp, pdf_path, src_text))
+        Ok((build, pdf_path, src_text))
     }
 
     pub fn compile_pages(&self, override_text: Option<&str>) -> Result<Vec<PagePayload>, String> {
@@ -173,155 +240,154 @@ impl LatexWorld {
         override_text: Option<&str>,
         extra_override: Option<(&str, &str)>,
     ) -> Result<Vec<PagePayload>, String> {
-        let (tmp, pdf_path, src_text) = self.build_in_temp(override_text, extra_override)?;
-        let res = (|| -> Result<Vec<PagePayload>, String> {
-            let bbox_out = Command::new("pdftotext")
-                .args(["-bbox-layout", pdf_path.to_str().unwrap_or(""), "-"])
-                .output()
-                .map_err(|e| format!("pdftotext failed: {e}"))?;
-            let bbox_xml = String::from_utf8_lossy(&bbox_out.stdout);
-            let parsed_pages = parse_bbox_pages(&bbox_xml);
-            let (tex_entries, tex_images) = extract_latex_entries(&src_text, &self.main_rel);
-            let mut tex_rules = find_rule_entries(&src_text, &self.main_rel);
-            if tex_rules.is_empty()
-                && let Some(cls_rel) = find_local_cls(&src_text)
-                && let Ok(cls_path) = self.resolve_path(&cls_rel)
-            {
-                let cls_text = match extra_override {
-                    Some((r, c)) if r == cls_rel => Some(c.to_string()),
-                    _ => fs::read_to_string(&cls_path).ok(),
-                };
-                if let Some(ct) = cls_text {
-                    tex_rules = find_rule_entries(&ct, &cls_rel);
-                }
+        let (build, pdf_path, src_text) = self.build_in_temp(override_text, extra_override)?;
+        let (status, bbox) = run_tool(
+            Command::new("pdftotext").args(["-bbox-layout", pdf_path.to_str().unwrap_or(""), "-"]),
+            TOOL_TIMEOUT,
+        )
+        .map_err(|e| format!("pdftotext failed: {e}"))?;
+        let bbox_xml = String::from_utf8_lossy(&bbox);
+        let parsed_pages = parse_bbox_pages(&bbox_xml);
+        if !status.success() || parsed_pages.is_empty() {
+            return Err("pdftotext failed to extract PDF pages".into());
+        }
+        let (tex_entries, tex_images) = extract_latex_entries(&src_text, &self.main_rel);
+        let mut tex_rules = find_rule_entries(&src_text, &self.main_rel);
+        if tex_rules.is_empty()
+            && let Some(cls_rel) = find_local_cls(&src_text)
+            && let Ok(cls_path) = self.resolve_path(&cls_rel)
+        {
+            let cls_text = match extra_override {
+                Some((r, c)) if r == cls_rel => Some(c.to_string()),
+                _ => fs::read_to_string(&cls_path).ok(),
+            };
+            if let Some(ct) = cls_text {
+                tex_rules = find_rule_entries(&ct, &cls_rel);
             }
+        }
 
-            let mut pages = Vec::with_capacity(parsed_pages.len());
-            let mut svg_images: Vec<(usize, Rect)> = Vec::new();
-            let mut svg_rules: Vec<(usize, Rect, f64)> = Vec::new();
-            for (idx, pg) in parsed_pages.iter().enumerate() {
-                let pnum = (idx + 1).to_string();
-                let svg_path = tmp.join(format!("page_{pnum}.svg"));
-                let svg_out = Command::new("pdftocairo")
-                    .args([
-                        "-svg",
-                        "-f",
-                        &pnum,
-                        "-l",
-                        &pnum,
-                        pdf_path.to_str().unwrap_or(""),
-                        svg_path.to_str().unwrap_or(""),
-                    ])
-                    .output()
-                    .map_err(|e| format!("pdftocairo failed: {e}"))?;
-                if !svg_out.status.success() || !svg_path.exists() {
-                    return Err("pdftocairo failed to render SVG".into());
-                }
-                let svg = fs::read_to_string(&svg_path)
-                    .map_err(|e| format!("cannot read SVG: {e}"))?;
-                for r in parse_svg_images(&svg) {
-                    svg_images.push((idx, r));
-                }
-                for (r, sw) in parse_svg_rules(&svg) {
-                    svg_rules.push((idx, r, sw));
-                }
-                pages.push(PagePayload {
-                    width: pg.width,
-                    height: pg.height,
-                    svg,
-                    regions: Vec::new(),
-                });
+        let mut pages = Vec::with_capacity(parsed_pages.len());
+        let mut svg_images: Vec<(usize, Rect)> = Vec::new();
+        let mut svg_rules: Vec<(usize, Rect, f64)> = Vec::new();
+        for (idx, pg) in parsed_pages.iter().enumerate() {
+            let pnum = (idx + 1).to_string();
+            let svg_path = build.path().join(format!("page_{pnum}.svg"));
+            let (status, _) = run_tool(
+                Command::new("pdftocairo").args([
+                    "-svg",
+                    "-f",
+                    &pnum,
+                    "-l",
+                    &pnum,
+                    pdf_path.to_str().unwrap_or(""),
+                    svg_path.to_str().unwrap_or(""),
+                ]),
+                TOOL_TIMEOUT,
+            )
+            .map_err(|e| format!("pdftocairo failed: {e}"))?;
+            if !status.success() || !svg_path.exists() {
+                return Err("pdftocairo failed to render SVG".into());
             }
-            let matched = match_entries_to_regions(&parsed_pages, &tex_entries);
-            for (pg_payload, regs) in pages.iter_mut().zip(matched) {
-                pg_payload.regions = regs;
+            let svg = fs::read_to_string(&svg_path)
+                .map_err(|e| format!("cannot read SVG: {e}"))?;
+            for r in parse_svg_images(&svg) {
+                svg_images.push((idx, r));
             }
-            for (img_entry, (pidx, rect)) in tex_images.into_iter().zip(svg_images) {
-                pages[pidx].regions.push(EditRegion {
-                    id: format!("li{pidx}_{}_{}", img_entry.start, img_entry.end),
-                    page: pidx,
-                    file: img_entry.file,
-                    start: img_entry.start,
-                    end: img_entry.end,
-                    kind: SpanKind::StringLiteral,
-                    raw: img_entry.raw,
-                    text: img_entry.text,
-                    rects: vec![rect],
-                    link: None,
-                    is_image: true,
-                    rule: None,
-                });
+            for (r, sw) in parse_svg_rules(&svg) {
+                svg_rules.push((idx, r, sw));
             }
-            if !svg_rules.is_empty() && !tex_rules.is_empty() {
-                if tex_rules.len() == 1 {
-                    let (rfile, rs, re, rraw) = &tex_rules[0];
-                    let (w_meta, t_meta) = parse_rule_meta(rraw, svg_rules[0].2);
-                    for pidx in 0..pages.len() {
-                        let rects: Vec<Rect> = svg_rules
-                            .iter()
-                            .filter(|(p, _, _)| *p == pidx)
-                            .map(|(_, r, _)| r.clone())
-                            .collect();
-                        if !rects.is_empty() {
-                            pages[pidx].regions.push(EditRegion {
-                                id: format!("lr{pidx}_{rs}_{re}"),
-                                page: pidx,
-                                file: rfile.clone(),
-                                start: *rs,
-                                end: *re,
-                                kind: SpanKind::Rule,
-                                raw: rraw.clone(),
-                                text: format!("{w_meta} · {t_meta}"),
-                                rects,
-                                link: None,
-                                is_image: false,
-                                rule: Some(RuleMeta {
-                                    width: w_meta.clone(),
-                                    thickness: t_meta.clone(),
-                                    color: None,
-                                    supports_color: false,
-                                }),
-                            });
-                        }
-                    }
-                } else {
-                    for ((rfile, rs, re, rraw), (pidx, rect, sw)) in
-                        tex_rules.into_iter().zip(svg_rules)
-                    {
-                        let (w_meta, t_meta) = parse_rule_meta(&rraw, sw);
+            pages.push(PagePayload {
+                width: pg.width,
+                height: pg.height,
+                svg,
+                regions: Vec::new(),
+            });
+        }
+        let matched = match_entries_to_regions(&parsed_pages, &tex_entries);
+        for (pg_payload, regs) in pages.iter_mut().zip(matched) {
+            pg_payload.regions = regs;
+        }
+        for (img_entry, (pidx, rect)) in tex_images.into_iter().zip(svg_images) {
+            pages[pidx].regions.push(EditRegion {
+                id: format!("li{pidx}_{}_{}", img_entry.start, img_entry.end),
+                page: pidx,
+                file: img_entry.file,
+                start: img_entry.start,
+                end: img_entry.end,
+                kind: SpanKind::StringLiteral,
+                raw: img_entry.raw,
+                text: img_entry.text,
+                rects: vec![rect],
+                link: None,
+                is_image: true,
+                rule: None,
+            });
+        }
+        if !svg_rules.is_empty() && !tex_rules.is_empty() {
+            if tex_rules.len() == 1 {
+                let (rfile, rs, re, rraw) = &tex_rules[0];
+                let (w_meta, t_meta) = parse_rule_meta(rraw, svg_rules[0].2);
+                for pidx in 0..pages.len() {
+                    let rects: Vec<Rect> = svg_rules
+                        .iter()
+                        .filter(|(p, _, _)| *p == pidx)
+                        .map(|(_, r, _)| r.clone())
+                        .collect();
+                    if !rects.is_empty() {
                         pages[pidx].regions.push(EditRegion {
                             id: format!("lr{pidx}_{rs}_{re}"),
                             page: pidx,
-                            file: rfile,
-                            start: rs,
-                            end: re,
+                            file: rfile.clone(),
+                            start: *rs,
+                            end: *re,
                             kind: SpanKind::Rule,
-                            raw: rraw,
+                            raw: rraw.clone(),
                             text: format!("{w_meta} · {t_meta}"),
-                            rects: vec![rect],
+                            rects,
                             link: None,
                             is_image: false,
                             rule: Some(RuleMeta {
-                                width: w_meta,
-                                thickness: t_meta,
+                                width: w_meta.clone(),
+                                thickness: t_meta.clone(),
                                 color: None,
                                 supports_color: false,
                             }),
                         });
                     }
                 }
+            } else {
+                for ((rfile, rs, re, rraw), (pidx, rect, sw)) in
+                    tex_rules.into_iter().zip(svg_rules)
+                {
+                    let (w_meta, t_meta) = parse_rule_meta(&rraw, sw);
+                    pages[pidx].regions.push(EditRegion {
+                        id: format!("lr{pidx}_{rs}_{re}"),
+                        page: pidx,
+                        file: rfile,
+                        start: rs,
+                        end: re,
+                        kind: SpanKind::Rule,
+                        raw: rraw,
+                        text: format!("{w_meta} · {t_meta}"),
+                        rects: vec![rect],
+                        link: None,
+                        is_image: false,
+                        rule: Some(RuleMeta {
+                            width: w_meta,
+                            thickness: t_meta,
+                            color: None,
+                            supports_color: false,
+                        }),
+                    });
+                }
             }
-            Ok(pages)
-        })();
-        let _ = fs::remove_dir_all(&tmp);
-        res
+        }
+        Ok(pages)
     }
 
     pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
-        let (tmp, pdf_path, _) = self.build_in_temp(None, None)?;
-        let bytes = fs::read(&pdf_path).map_err(|e| format!("cannot read PDF: {e}"));
-        let _ = fs::remove_dir_all(&tmp);
-        bytes
+        let (_build, pdf_path, _) = self.build_in_temp(None, None)?;
+        fs::read(&pdf_path).map_err(|e| format!("cannot read PDF: {e}"))
     }
 }
 
@@ -815,15 +881,16 @@ fn parse_svg_rules(svg: &str) -> Vec<(Rect, f64)> {
     out
 }
 
-fn has_ptmr7t_tfm() -> bool {
+fn has_ptmr7t_tfm() -> Result<bool, String> {
     static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PRESENT.get_or_init(|| {
-        Command::new("kpsewhich")
-            .arg("ptmr7t.tfm")
-            .output()
-            .map(|o| o.status.success() && !o.stdout.is_empty())
-            .unwrap_or(false)
-    })
+    if let Some(&found) = PRESENT.get() {
+        return Ok(found);
+    }
+    match run_tool(Command::new("kpsewhich").arg("ptmr7t.tfm"), TOOL_TIMEOUT) {
+        Ok((status, bytes)) => Ok(*PRESENT.get_or_init(|| status.success() && !bytes.is_empty())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("kpsewhich failed: {e}")),
+    }
 }
 
 fn mathptmx_to_nimbus_fallback(src: &str) -> Option<String> {
@@ -1878,6 +1945,66 @@ pub fn detect_missing_deps_for(err_msg: &str, mgr: PkgMgr) -> Vec<MissingDep> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovery_timeout_allows_next_command() {
+        if std::env::var_os("PATCHLEAF_TEST_SLEEP").is_some() {
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let mut slow = Command::new(&exe);
+        slow.args([
+            "--exact",
+            "latex::tests::recovery_timeout_allows_next_command",
+        ])
+        .env("PATCHLEAF_TEST_SLEEP", "1");
+        let start = Instant::now();
+        let error = run_tool(&mut slow, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let (status, bytes) = run_tool(Command::new(exe).arg("--list"), TOOL_TIMEOUT).unwrap();
+        assert!(status.success());
+        assert!(String::from_utf8_lossy(&bytes).contains("recovery_timeout"));
+    }
+
+    #[test]
+    fn recovery_missing_engine_cleans_preview_and_export() {
+        // Isolate PATH and temp settings from concurrent tests.
+        if let Some(file) = std::env::var_os("PATCHLEAF_TEST_TEX") {
+            let world = LatexWorld::new(file.into()).unwrap();
+            assert!(
+                world
+                    .compile_pages(None)
+                    .err()
+                    .unwrap()
+                    .contains("pdflatex")
+            );
+            assert!(world.export_pdf().unwrap_err().contains("pdflatex"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.tex");
+        fs::write(
+            &file,
+            r"\documentclass{article}\begin{document}Private\end{document}",
+        )
+        .unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "latex::tests::recovery_missing_engine_cleans_preview_and_export",
+            ])
+            .env("PATCHLEAF_TEST_TEX", &file)
+            .env("PATH", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("TMP", dir.path())
+            .env("TEMP", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     fn tmp_tex(name: &str, content: &str) -> (PathBuf, PathBuf) {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("patchleaf_tex_{name}_{nanos}"));
@@ -1885,6 +2012,84 @@ mod tests {
         let file = dir.join("doc.tex");
         fs::write(&file, content).unwrap();
         (dir, file)
+    }
+
+    #[test]
+    fn latex_uses_override_engine_without_synctex() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.tex");
+        fs::write(
+            &file,
+            r"\documentclass{article}\begin{document}Plain\end{document}",
+        )
+        .unwrap();
+        let world = LatexWorld::new(file).unwrap();
+        let src = r"\documentclass{article}
+\usepackage{fontspec}
+\begin{document}Override\end{document}";
+        let (build, pdf, _) = world.build_in_temp(Some(src), None).unwrap();
+        assert!(pdf.is_file());
+        assert!(!build.path().join("doc.synctex.gz").exists());
+        assert!(!build.path().join("doc.synctex").exists());
+    }
+
+    fn exported_text(src: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.tex");
+        fs::write(&file, src).unwrap();
+        let pdf = LatexWorld::new(file).unwrap().export_pdf().unwrap();
+        let path = dir.path().join("export.pdf");
+        fs::write(&path, pdf).unwrap();
+        let (status, bytes) =
+            run_tool(Command::new("pdftotext").arg(path).arg("-"), TOOL_TIMEOUT).unwrap();
+        assert!(status.success());
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn latex_export_resolves_forward_reference() {
+        let text = exported_text(
+            r"\documentclass{article}
+\begin{document}
+See section \ref{target}.
+\section{Details}\label{target}
+\end{document}",
+        );
+        assert!(text.contains("See section 1."), "{text}");
+    }
+
+    #[test]
+    fn latex_export_populates_contents_without_labels() {
+        let text = exported_text(
+            r"\documentclass{article}
+\begin{document}
+\tableofcontents
+\section{Details}
+\end{document}",
+        );
+        assert_eq!(text.matches("Details").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn latex_rejects_unstable_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.tex");
+        fs::write(
+            &file,
+            r"\documentclass{article}
+\begin{document}
+Unstable
+\typeout{LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.}
+\end{document}",
+        )
+        .unwrap();
+        let world = LatexWorld::new(file).unwrap();
+        assert!(
+            world
+                .export_pdf()
+                .err()
+                .is_some_and(|e| e.contains("3 passes"))
+        );
     }
 
     #[test]

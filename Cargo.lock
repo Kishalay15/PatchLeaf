@@ -1947,8 +1947,10 @@ name = "patchleaf"
 version = "0.2.1"
 dependencies = [
  "rfd",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "tiny_http",
  "typst",
  "typst-kit",
@@ -1956,6 +1958,7 @@ dependencies = [
  "typst-pdf",
  "typst-svg",
  "webbrowser",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
