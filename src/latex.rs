@@ -52,6 +52,20 @@ pub struct LatexWorld {
     main_rel: String,
 }
 
+fn tex_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        // TeX expects normal drive or UNC paths instead of Windows verbatim prefixes.
+        if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            return format!("//{}", unc.replace('\\', "/"));
+        }
+        path.strip_prefix(r"\\?\").unwrap_or(&path).replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    path.into_owned()
+}
+
 impl LatexWorld {
     pub fn new(main_path: PathBuf) -> Result<Self, String> {
         let canon = fs::canonicalize(&main_path)
@@ -142,10 +156,8 @@ impl LatexWorld {
         }
 
         let mut engine = detect_engine(&src_text);
-        let mut texinputs = tmp.to_string_lossy().into_owned();
-        texinputs.push_str("//:");
-        texinputs.push_str(&self.root.to_string_lossy());
-        texinputs.push_str("//:");
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let mut texinputs = format!("{}//{sep}{}//{sep}", tex_path(tmp), tex_path(&self.root));
         if let Ok(existing) = std::env::var("TEXINPUTS") {
             texinputs.push_str(&existing);
         }
@@ -177,8 +189,8 @@ impl LatexWorld {
                     .env("TEXINPUTS", &texinputs)
                     .arg("-no-shell-escape")
                     .arg("-interaction=nonstopmode")
-                    .arg(format!("-output-directory={}", tmp.display()))
-                    .arg(&tex_in_tmp),
+                    .arg(format!("-output-directory={}", tex_path(tmp)))
+                    .arg(tex_path(&tex_in_tmp)),
                 TOOL_TIMEOUT,
             )
             .map_err(|e| format!("failed to run {engine}: {e}"))?;
@@ -387,6 +399,18 @@ impl LatexWorld {
 
     pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
         let (_build, pdf_path, _) = self.build_in_temp(None, None)?;
+        let log = fs::read(pdf_path.with_extension("log"))
+            .map_err(|e| format!("cannot verify LaTeX references: {e}"))?;
+        let log = String::from_utf8_lossy(&log);
+        if let Some(warning) = log.lines().find(|line| {
+            (line.starts_with("LaTeX Warning:") || line.starts_with("Package "))
+                && (line.contains("There were undefined references")
+                    || line.contains("There were undefined citations")
+                    || ((line.contains("Warning: Reference ") || line.contains("Warning: Citation "))
+                        && line.contains("undefined")))
+        }) {
+            return Err(format!("Resolve missing references or citations before export.\n{warning}"));
+        }
         fs::read(&pdf_path).map_err(|e| format!("cannot read PDF: {e}"))
     }
 }
@@ -2044,6 +2068,46 @@ mod tests {
             run_tool(Command::new("pdftotext").arg(path).arg("-"), TOOL_TIMEOUT).unwrap();
         assert!(status.success());
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn unresolved_references_and_citations_allow_preview_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.tex");
+        for command in [r"\ref{missing}", r"\cite{missing}"] {
+            let src = format!(
+                r"\documentclass{{article}}\begin{{document}}See {command}.\end{{document}}"
+            );
+            fs::write(&file, src).unwrap();
+            let world = LatexWorld::new(file.clone()).unwrap();
+            assert!(!world.compile_pages(None).unwrap().is_empty());
+            let result = world.export_pdf();
+            assert!(result.is_err(), "export accepted {command}");
+            assert!(result.unwrap_err().contains("missing"));
+        }
+    }
+
+    #[test]
+    fn latex_nested_package_in_spaced_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sample project");
+        let packages = root.join("local packages");
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(
+            packages.join("patchleafsample.sty"),
+            r"\newcommand{\sample}{Found}",
+        )
+        .unwrap();
+        let file = root.join("doc.tex");
+        fs::write(
+            &file,
+            r"\documentclass{article}
+\usepackage{patchleafsample}
+\begin{document}\sample\end{document}",
+        )
+        .unwrap();
+        let pdf = LatexWorld::new(file).unwrap().export_pdf().unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
     }
 
     #[test]
