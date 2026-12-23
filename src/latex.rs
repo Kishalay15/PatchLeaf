@@ -53,6 +53,9 @@ pub struct LatexWorld {
 }
 
 fn tex_path(path: &Path) -> String {
+    // Temp paths can be short names like RUNNER~1, and TeX reads `~` as a space.
+    #[cfg(windows)]
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = path.to_string_lossy();
     #[cfg(windows)]
     {
